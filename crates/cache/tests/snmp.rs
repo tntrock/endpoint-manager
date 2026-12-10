@@ -10,7 +10,7 @@ use async_snmp::handler::{
     BoxFuture, GetNextResult, GetResult, HandlerResult, MibHandler, RequestContext,
 };
 use async_snmp::v3::{AuthProtocol, AuthoritativeEngine, PrivProtocol, generate_engine_id};
-use async_snmp::{Agent, Oid, Value, VarBind};
+use async_snmp::{Agent, Oid, RunningAgent, Value, VarBind};
 use bytes::Bytes;
 use endpoint_cache::snmp::{self, collect, parse, tables};
 use protocol::netdev::{
@@ -203,7 +203,7 @@ fn cisco_mib() -> BTreeMap<Oid, Value> {
 }
 
 struct FakeSwitch {
-    agent: Agent,
+    agent: RunningAgent,
     port: u16,
 }
 
@@ -262,14 +262,10 @@ async fn fake_switch_with(all: BTreeMap<Oid, Value>, communities: &[&str]) -> Fa
         .handler(lldp, Arc::new(MapHandler(l)))
         .without_builtin_handlers()
         .allow_all_access()
-        .build()
+        .spawn()
         .await
         .unwrap();
-    let port = agent.local_addr().port();
-    let a = agent.clone();
-    tokio::spawn(async move {
-        let _ = a.run().await;
-    });
+    let port = agent.bound_addresses()[0].local_addr.port();
     FakeSwitch { agent, port }
 }
 
