@@ -18,6 +18,7 @@ async fn main() -> anyhow::Result<()> {
             tracing_subscriber::EnvFilter::from_default_env().add_directive("info".parse()?),
         )
         .init();
+    #[allow(deprecated)] // ring 沒有後量子演算法，專案目前統一使用 ring
     rustls::crypto::ring::default_provider()
         .install_default()
         .map_err(|_| anyhow::anyhow!("crypto provider already installed"))?;

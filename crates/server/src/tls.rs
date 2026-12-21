@@ -49,17 +49,24 @@ pub struct PeerCert {
     pub fingerprint: String,
 }
 
+/// 行程啟動時安裝的加密後端；沒有安裝是程式錯誤，直接 panic。
+fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    let provider = rustls::crypto::CryptoProvider::get_default();
+    provider.expect("crypto provider not installed").clone()
+}
+
 /// 用戶端憑證「可選」：/v1/enroll 不需要憑證，其他端點由 AuthedDevice 強制要求。
 pub fn server_config(ca_dir: &Path) -> anyhow::Result<Arc<ServerConfig>> {
     let mut roots = RootCertStore::empty();
     roots.add(CertificateDer::from_pem_file(ca_dir.join("root.pem"))?)?;
-    let verifier = WebPkiClientVerifier::builder(Arc::new(roots))
+    let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), crypto_provider())
         .allow_unauthenticated()
         .build()?;
     let certs =
         CertificateDer::pem_file_iter(ca_dir.join("server.pem"))?.collect::<Result<Vec<_>, _>>()?;
     let key = PrivateKeyDer::from_pem_file(ca_dir.join("server.key"))?;
-    let mut cfg = ServerConfig::builder()
+    let mut cfg = ServerConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()?
         .with_client_cert_verifier(verifier)
         .with_single_cert(certs, key)?;
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -71,7 +78,8 @@ pub fn web_server_config(ca_dir: &Path) -> anyhow::Result<Arc<ServerConfig>> {
     let certs =
         CertificateDer::pem_file_iter(ca_dir.join("server.pem"))?.collect::<Result<Vec<_>, _>>()?;
     let key = PrivateKeyDer::from_pem_file(ca_dir.join("server.key"))?;
-    let mut cfg = ServerConfig::builder()
+    let mut cfg = ServerConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_single_cert(certs, key)?;
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];

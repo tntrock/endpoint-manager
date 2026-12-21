@@ -48,6 +48,7 @@ fn print(r: &Report) {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    #[allow(deprecated)] // ring 沒有後量子演算法，專案目前統一使用 ring
     rustls::crypto::ring::default_provider()
         .install_default()
         .map_err(|_| anyhow::anyhow!("crypto provider already installed"))?;

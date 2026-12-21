@@ -27,6 +27,7 @@ impl Env {
 }
 
 async fn env(pool: PgPool, token_uses: i32) -> Env {
+    #[allow(deprecated)] // ring 沒有後量子演算法，專案目前統一使用 ring
     let _ = rustls::crypto::ring::default_provider().install_default();
     let pki = tempfile::tempdir().unwrap();
     ca::init_ca(pki.path(), vec!["127.0.0.1".into()]).unwrap();
@@ -136,6 +137,7 @@ async fn client_maps_status_codes(pool: PgPool) {
 /// 封包被丟棄的位址：沒有連線逾時時要等到整個請求逾時（60 秒）
 #[tokio::test]
 async fn connect_timeout_is_short() {
+    #[allow(deprecated)] // ring 沒有後量子演算法，專案目前統一使用 ring
     let _ = rustls::crypto::ring::default_provider().install_default();
     let pki = tempfile::tempdir().unwrap();
     ca::init_ca(pki.path(), vec!["127.0.0.1".into()]).unwrap();
@@ -153,6 +155,7 @@ async fn connect_timeout_is_short() {
 
 #[tokio::test]
 async fn unreachable_server_is_retry() {
+    #[allow(deprecated)] // ring 沒有後量子演算法，專案目前統一使用 ring
     let _ = rustls::crypto::ring::default_provider().install_default();
     let pki = tempfile::tempdir().unwrap();
     ca::init_ca(pki.path(), vec!["127.0.0.1".into()]).unwrap();

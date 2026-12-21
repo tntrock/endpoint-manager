@@ -62,6 +62,7 @@ impl TestServer {
         oidc: Option<endpoint_server::oidc::OidcConfig>,
         secrets: bool,
     ) -> TestServer {
+        #[allow(deprecated)] // ring 沒有後量子演算法，專案目前統一使用 ring
         let _ = rustls::crypto::ring::default_provider().install_default();
         let dir = tempfile::tempdir().unwrap();
         ca::init_ca(dir.path(), vec!["localhost".into()]).unwrap();

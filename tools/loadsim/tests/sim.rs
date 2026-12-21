@@ -9,6 +9,7 @@ use tokio::net::TcpListener;
 
 #[sqlx::test(migrations = false)]
 async fn enroll_heartbeat_upload(pool: PgPool) {
+    #[allow(deprecated)] // ring 沒有後量子演算法，專案目前統一使用 ring
     let _ = rustls::crypto::ring::default_provider().install_default();
     let pki = tempfile::tempdir().unwrap();
     ca::init_ca(pki.path(), vec!["127.0.0.1".into()]).unwrap();
@@ -188,6 +189,7 @@ async fn enroll_heartbeat_upload(pool: PgPool) {
 async fn cache_deploy_through_real_cache(pool: PgPool) {
     use endpoint_server::branch::{caches, sites};
     use endpoint_server::deploy::{admin, store};
+    #[allow(deprecated)] // ring 沒有後量子演算法，專案目前統一使用 ring
     let _ = rustls::crypto::ring::default_provider().install_default();
     let pki = tempfile::tempdir().unwrap();
     ca::init_ca(pki.path(), vec!["127.0.0.1".into()]).unwrap();
