@@ -17,7 +17,8 @@ fn required(args: &[String], name: &str) -> anyhow::Result<String> {
 }
 
 fn main() -> ExitCode {
-    let _ = endpoint_cache::install_crypto_provider();
+    #[allow(deprecated)] // ring 沒有後量子演算法，專案目前統一使用 ring
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let args: Vec<String> = std::env::args().collect();
     let dir = flag(&args, "--data-dir")
         .map(PathBuf::from)

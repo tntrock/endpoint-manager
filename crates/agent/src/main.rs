@@ -1,6 +1,9 @@
 #[cfg(windows)]
 fn main() -> anyhow::Result<()> {
-    endpoint_agent::install_crypto_provider()?;
+    #[allow(deprecated)] // ring 沒有後量子演算法，專案目前統一使用 ring
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("crypto provider already installed"))?;
     match std::env::args().nth(1).as_deref() {
         Some("service") => endpoint_agent::windows::service::run(),
         Some("run") => endpoint_agent::windows::run_console(),
@@ -41,7 +44,10 @@ fn main() -> anyhow::Result<()> {
     use endpoint_agent::linux::{agent_dir, install, run_foreground};
     // SAFETY: umask 沒有前置條件；所有子命令建立的檔案（含金鑰、設定）都只有擁有者能讀。
     unsafe { libc::umask(0o077) };
-    endpoint_agent::install_crypto_provider()?;
+    #[allow(deprecated)] // ring 沒有後量子演算法，專案目前統一使用 ring
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("crypto provider already installed"))?;
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
     match std::env::args().nth(1).as_deref() {
         Some("run") => run_foreground(),

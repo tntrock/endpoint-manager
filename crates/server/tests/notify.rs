@@ -34,7 +34,8 @@ async fn receiver(status: StatusCode) -> (String, Seen) {
 
 #[tokio::test]
 async fn webhook_signs_and_reports_status() {
-    let _ = endpoint_server::install_crypto_provider();
+    #[allow(deprecated)] // ring 沒有後量子演算法，專案目前統一使用 ring
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let client = send::webhook_client(&[]).unwrap();
     let (url, seen) = receiver(StatusCode::NO_CONTENT).await;
     let body = serde_json::json!({"a": 1});
@@ -511,7 +512,8 @@ async fn in_flight_failure_does_not_undo_backoff_reset(pool: PgPool) {
 /// 連線失敗的錯誤訊息要帶原因（拒絕連線、DNS、TLS、逾時），不能只有「error sending request」
 #[tokio::test]
 async fn webhook_error_includes_cause() {
-    let _ = endpoint_server::install_crypto_provider();
+    #[allow(deprecated)] // ring 沒有後量子演算法，專案目前統一使用 ring
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/hook", l.local_addr().unwrap());
     drop(l);
