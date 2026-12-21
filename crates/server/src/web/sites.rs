@@ -1,5 +1,7 @@
 //! 據點（分點快取）：清單、新增、編輯、刪除。只限平台管理員。
 
+use std::collections::HashMap;
+
 use askama::Template;
 use axum::extract::{Form, Path, State};
 use axum::http::StatusCode;
@@ -9,6 +11,8 @@ use serde::Deserialize;
 use super::auth::{AdminSession, Nav, Session, check_csrf, platform};
 use super::devices::db_error;
 use super::login::CsrfForm;
+use super::packages::human_size;
+use super::site_traffic::{peak_text, trouble_pct, trouble_tag};
 use super::{not_found, render};
 use crate::AppState;
 use crate::branch::sites::{self, SiteInput};
@@ -33,6 +37,11 @@ pub struct SiteRow {
     pub bandwidth: String,
     pub disk_gb: i32,
     pub devices: i64,
+    /// 最近 7 天（上行／下行）；沒有流量時是空字串
+    pub traffic: String,
+    pub peak: String,
+    /// 失敗的請求比例與標籤（class, 文字）
+    pub quality: Option<(String, &'static str, &'static str)>,
 }
 
 #[derive(Template)]
@@ -40,6 +49,38 @@ pub struct SiteRow {
 struct SitesPage {
     nav: Nav,
     rows: Vec<SiteRow>,
+    /// 最近 7 天有未對應據點的流量
+    unmapped: String,
+}
+
+/// 據點最近 7 天的流量與連線品質
+#[derive(sqlx::FromRow)]
+struct Recent {
+    site_id: i64,
+    bytes_in: i64,
+    bytes_out: i64,
+    peak_in: i64,
+    peak_out: i64,
+    failed: i64,
+    ok: i64,
+}
+
+async fn recent_traffic(st: &AppState) -> Result<HashMap<i64, Recent>, sqlx::Error> {
+    let rows: Vec<Recent> = sqlx::query_as(
+        "SELECT t.site_id, t.i AS bytes_in, t.o AS bytes_out, \
+                COALESCE(l.i, 0) AS peak_in, COALESCE(l.o, 0) AS peak_out, \
+                COALESCE(l.failed, 0) AS failed, COALESCE(l.ok, 0) AS ok FROM \
+           (SELECT site_id, sum(bytes_in)::bigint AS i, sum(bytes_out)::bigint AS o \
+            FROM site_traffic WHERE hour > now() - interval '7 days' GROUP BY site_id) t \
+         LEFT JOIN (SELECT site_id, max(peak_in) AS i, max(peak_out) AS o, \
+                   sum(connect_failed + timed_out + interrupted)::bigint AS failed, \
+                   sum(ok)::bigint AS ok \
+            FROM site_link WHERE hour > now() - interval '7 days' GROUP BY site_id) l \
+           ON l.site_id = t.site_id",
+    )
+    .fetch_all(&st.pool)
+    .await?;
+    Ok(rows.into_iter().map(|r| (r.site_id, r)).collect())
 }
 
 type Row = (
@@ -52,6 +93,8 @@ type Row = (
     Option<String>,
     Option<String>,
     i64,
+    Option<i32>,
+    Option<i32>,
 );
 
 pub async fn list(
@@ -66,17 +109,23 @@ pub async fn list(
                     WHERE status = 'active' AND last_ip IS NOT NULL) \
          SELECT s.id, s.name, s.cidrs::text[], s.fallback_to_central, s.bandwidth_limit_mbps, \
                 s.disk_limit_gb, c.name, c.status, \
-                (SELECT count(*) FROM d WHERE d.ip <<= ANY(s.cidrs)) \
+                (SELECT count(*) FROM d WHERE d.ip <<= ANY(s.cidrs)), \
+                s.link_up_mbps, s.link_down_mbps \
          FROM sites s LEFT JOIN caches c ON c.site_id = s.id \
          ORDER BY lower(s.name), s.id",
     )
     .fetch_all(&st.pool)
     .await
     .map_err(db_error)?;
+    let traffic = recent_traffic(&st).await.map_err(db_error)?;
+    let unmapped = traffic
+        .get(&crate::traffic::UNMAPPED)
+        .map(|t| human_size(t.bytes_in + t.bytes_out))
+        .unwrap_or_default();
     let rows = rows
         .into_iter()
         .map(
-            |(id, name, cidrs, fallback, bw, disk_gb, cache, status, devices)| SiteRow {
+            |(id, name, cidrs, fallback, bw, disk_gb, cache, status, devices, up, down)| SiteRow {
                 id,
                 name,
                 cidrs,
@@ -90,12 +139,34 @@ pub async fn list(
                     .unwrap_or_else(|| "不限".into()),
                 disk_gb,
                 devices,
+                traffic: traffic
+                    .get(&id)
+                    .map(|t| format!("{}／{}", human_size(t.bytes_in), human_size(t.bytes_out)))
+                    .unwrap_or_default(),
+                peak: traffic
+                    .get(&id)
+                    .map(|t| {
+                        format!(
+                            "{}／{}",
+                            peak_text(t.peak_in, up),
+                            peak_text(t.peak_out, down)
+                        )
+                    })
+                    .unwrap_or_default(),
+                quality: traffic
+                    .get(&id)
+                    .and_then(|t| trouble_pct(t.failed, t.ok))
+                    .map(|p| {
+                        let (class, label) = trouble_tag(p);
+                        (format!("{p:.1}%"), class, label)
+                    }),
             },
         )
         .collect();
     Ok(render(&SitesPage {
         nav: Nav::new(&s, "sites"),
         rows,
+        unmapped,
     }))
 }
 
@@ -113,6 +184,21 @@ pub struct SiteForm {
     pub bandwidth: String,
     #[serde(default)]
     pub disk_gb: String,
+    #[serde(default)]
+    pub link_up: String,
+    #[serde(default)]
+    pub link_down: String,
+}
+
+/// 選填的整數欄位（Mbps）；空白是 None
+fn optional_mbps(v: &str, name: &str) -> Result<Option<i32>, String> {
+    match v.trim() {
+        "" => Ok(None),
+        b => b
+            .parse()
+            .map(Some)
+            .map_err(|_| format!("{name}要是整數（Mbps）")),
+    }
 }
 
 /// 表單重新顯示用的欄位
@@ -122,6 +208,8 @@ pub struct Fields {
     pub fallback: bool,
     pub bandwidth: String,
     pub disk_gb: String,
+    pub link_up: String,
+    pub link_down: String,
 }
 
 impl SiteForm {
@@ -132,17 +220,13 @@ impl SiteForm {
             fallback: self.fallback.is_some(),
             bandwidth: self.bandwidth.clone(),
             disk_gb: self.disk_gb.clone(),
+            link_up: self.link_up.clone(),
+            link_down: self.link_down.clone(),
         }
     }
 
     fn to_input(&self) -> Result<SiteInput, String> {
-        let bandwidth_limit_mbps = match self.bandwidth.trim() {
-            "" => None,
-            b => Some(
-                b.parse()
-                    .map_err(|_| "頻寬上限要是整數（Mbps）".to_string())?,
-            ),
-        };
+        let bandwidth_limit_mbps = optional_mbps(&self.bandwidth, "頻寬上限")?;
         let disk_limit_gb = self
             .disk_gb
             .trim()
@@ -160,6 +244,8 @@ impl SiteForm {
             fallback_to_central: self.fallback.is_some(),
             bandwidth_limit_mbps,
             disk_limit_gb,
+            link_up_mbps: optional_mbps(&self.link_up, "線路頻寬")?,
+            link_down_mbps: optional_mbps(&self.link_down, "線路頻寬")?,
         })
     }
 }
@@ -199,6 +285,8 @@ pub async fn new_form(AdminSession(s): AdminSession) -> Result<Response, Respons
             fallback: true,
             bandwidth: String::new(),
             disk_gb: "100".into(),
+            link_up: String::new(),
+            link_down: String::new(),
         },
         None,
     ))
@@ -223,8 +311,16 @@ pub async fn create(
     }
 }
 
-/// (名稱, 網段, 改向中央, 頻寬上限, 磁碟上限)
-type EditRow = (String, Vec<String>, bool, Option<i32>, i32);
+/// (名稱, 網段, 改向中央, 頻寬上限, 磁碟上限, 線路上行, 線路下行)
+type EditRow = (
+    String,
+    Vec<String>,
+    bool,
+    Option<i32>,
+    i32,
+    Option<i32>,
+    Option<i32>,
+);
 
 pub async fn edit_form(
     State(st): State<AppState>,
@@ -233,14 +329,15 @@ pub async fn edit_form(
 ) -> Result<Response, Response> {
     platform(&s)?;
     let row: Option<EditRow> = sqlx::query_as(
-        "SELECT name, cidrs::text[], fallback_to_central, bandwidth_limit_mbps, disk_limit_gb \
+        "SELECT name, cidrs::text[], fallback_to_central, bandwidth_limit_mbps, disk_limit_gb, \
+                link_up_mbps, link_down_mbps \
          FROM sites WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(&st.pool)
     .await
     .map_err(db_error)?;
-    let Some((name, cidrs, fallback, bw, disk)) = row else {
+    let Some((name, cidrs, fallback, bw, disk, up, down)) = row else {
         return Err(not_found());
     };
     Ok(form(
@@ -252,6 +349,8 @@ pub async fn edit_form(
             fallback,
             bandwidth: bw.map(|b| b.to_string()).unwrap_or_default(),
             disk_gb: disk.to_string(),
+            link_up: up.map(|b| b.to_string()).unwrap_or_default(),
+            link_down: down.map(|b| b.to_string()).unwrap_or_default(),
         },
         None,
     ))

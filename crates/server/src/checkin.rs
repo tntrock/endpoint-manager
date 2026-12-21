@@ -1,9 +1,10 @@
 //! /v1/checkin：記錄心跳，告訴 Agent 要上傳哪些區段。
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Extension, State};
 use protocol::{
     CheckinRequest, CheckinResponse, OsFamily, SCHEMA_VERSION, Section, validate_strings,
 };
@@ -16,6 +17,7 @@ use crate::db::load_settings;
 use crate::error::AppError;
 use crate::heartbeat::HotFields;
 use crate::identity::AuthedDevice;
+use crate::traffic::ConnTraffic;
 
 pub const RENEW_BEFORE_DAYS: i64 = 30;
 
@@ -33,6 +35,7 @@ pub fn sections_to_request(
 pub async fn checkin(
     State(st): State<AppState>,
     device: AuthedDevice,
+    conn: Option<Extension<Arc<ConnTraffic>>>,
     Json(req): Json<CheckinRequest>,
 ) -> Result<Json<CheckinResponse>, AppError> {
     if req.schema_version > SCHEMA_VERSION {
@@ -124,6 +127,14 @@ pub async fn checkin(
     let deploy = st.deploy.get_throttled(&st.pool).await?;
     let updates = st.updates.get_throttled(&st.pool).await?;
     let branch = st.branch.get_throttled(&st.pool).await?;
+    let site = branch.site_of(&req.ip_addresses);
+    if let Some(Extension(c)) = conn {
+        c.checked_in(
+            site.map(|s| s.site_id),
+            !req.ip_addresses.is_empty(),
+            req.link.as_ref(),
+        );
+    }
     let commands = if status == "active" {
         crate::commands::api::pending_for(&st.pool, device.device_id).await?
     } else {
@@ -134,7 +145,7 @@ pub async fn checkin(
         (
             deploy.assignments_for(group_id),
             updates.policy_for(group_id),
-            branch.source_for(&req.ip_addresses),
+            site.and_then(|s| s.source.clone()),
         )
     } else {
         (vec![], None, None)

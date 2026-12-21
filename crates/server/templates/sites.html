@@ -8,27 +8,32 @@
 {% call m::sites_tabs("sites") %}{% endcall %}
 {% if rows.is_empty() %}{% call m::empty("還沒有據點", "沒有據點時，所有端點都向中央下載") %}{% endcall %}{% else %}
 <table>
-  <tr><th>名稱</th><th>網段</th><th>快取</th><th>快取無法使用時</th><th>頻寬上限</th><th class="num">磁碟上限</th><th class="num">裝置數</th><th></th></tr>
+  <tr><th>名稱</th><th>網段</th><th>快取</th><th>快取無法使用時</th><th>頻寬上限</th><th class="num">磁碟上限</th><th class="num">裝置數</th><th class="num">近 7 天流量（上／下）</th><th class="num">尖峰（上／下）</th><th class="num">失敗的請求</th><th></th></tr>
   {% for r in rows %}
   <tr>
-    <td>{{ r.name }}</td>
+    <td><a href="/sites/{{ r.id }}/traffic">{{ r.name }}</a></td>
     <td><span class="num">{% for c in r.cidrs %}{{ c }}<br>{% endfor %}</span></td>
     <td>{{ r.cache }}</td>
     <td>{% if r.fallback %}改向中央{% else %}等快取恢復{% endif %}</td>
     <td>{{ r.bandwidth }}</td>
     <td class="num">{{ r.disk_gb }} GB</td>
     <td class="num">{{ r.devices }}</td>
+    <td class="num">{% if r.traffic.is_empty() %}—{% else %}{{ r.traffic }}{% endif %}</td>
+    <td class="num">{% if r.peak.is_empty() %}—{% else %}{{ r.peak }}{% endif %}</td>
+    <td class="num">{% if let Some(q) = r.quality %}{{ q.0 }}{% if q.1 != "ok" %} <span class="tag {{ q.1 }}">{{ q.2 }}</span>{% endif %}{% else %}—{% endif %}</td>
     <td><div class="actions"><a class="btn sm" href="/sites/{{ r.id }}/edit">編輯</a>
       <form method="post" action="/sites/{{ r.id }}/delete" data-confirm="刪除據點？這個據點的端點會改向中央下載。"><input type="hidden" name="csrf" value="{{ nav.csrf }}"><button class="btn sm danger">刪除</button></form></div></td>
   </tr>
   {% endfor %}
 </table>
 {% endif %}
+{% if !unmapped.is_empty() %}<p class="muted" id="unmapped-traffic">最近 7 天有 {{ unmapped }} 的流量來自不在任何據點網段內的端點，<a href="/sites/0/traffic">查看</a>。</p>{% endif %}
 {% call m::help_box("sites", "據點與快取") %}
 <ul>
 <li>端點報到時，依回報的本機 IP 對應據點；網段重疊時，前綴最長的優先。</li>
 <li>有快取的據點，端點改向快取下載派送套件；報到仍直接連中央。</li>
 <li>快取每 60 秒向中央報到，並預先下載進行中派送用到的套件；端點要的套件不在快取時，會立即向中央取得。</li>
+<li>點據點名稱可以看流量。尖峰是最忙的 5 分鐘；填了線路頻寬時附上使用率。</li>
 <li>裝置數依每台最後回報的 IP 計算；網段重疊時兩個據點都會計入。</li>
 </ul>
 <p>設定步驟：建立據點 → 在「快取」分頁建立快取註冊金鑰 → 在快取主機執行 <code>endpoint-cache enroll</code> → 回到「快取」分頁核准並指定據點。</p>

@@ -14,7 +14,8 @@ use protocol::{AgentEvent, AgentStarted, AgentStopping, ServiceConfigChange, tim
 use time::OffsetDateTime;
 use tokio::sync::watch;
 
-use crate::eventpush::{self, SharedTarget, Target};
+use crate::client::Connection;
+use crate::eventpush::{self, SharedTarget};
 use crate::journal::Journal;
 
 pub const ALIVE_FILE: &str = "alive";
@@ -151,12 +152,11 @@ pub async fn stopping(
     }
 }
 
-async fn flush(journal: &Mutex<Journal>, t: Target) {
+async fn flush(journal: &Mutex<Journal>, t: Connection) {
     let send = move |up| {
         let t = t.clone();
         async move {
-            let client =
-                crate::client::ServerClient::new(&t.url, &t.root_pem, t.identity_pem).ok()?;
+            let client = t.client().ok()?;
             Some(client.push_events(&up).await)
         }
     };

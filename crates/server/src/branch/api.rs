@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Instant;
 
 use axum::Json;
@@ -23,6 +24,7 @@ use crate::checkin::RENEW_BEFORE_DAYS;
 use crate::error::AppError;
 use crate::tls::PeerCert;
 use crate::tokens::{self, TokenKind};
+use crate::traffic::ConnTraffic;
 
 /// 已驗證的快取：憑證指紋在 cache_certs（未撤銷、未過期），快取本身是使用中
 #[derive(Debug, Clone)]
@@ -49,6 +51,9 @@ impl FromRequestParts<AppState> for AuthedCache {
         .fetch_optional(&state.pool)
         .await?;
         let (cache_id, site_id, cert_not_after) = row.ok_or(AppError::Unauthorized)?;
+        if let Some(c) = parts.extensions.get::<Arc<ConnTraffic>>() {
+            c.set_cache_site(site_id);
+        }
         Ok(AuthedCache {
             cache_id,
             site_id,

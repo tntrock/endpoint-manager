@@ -42,6 +42,7 @@ async fn checkin(s: &TestServer, a: &TestAgent, journal: Uuid, events: Vec<Agent
         .client(Some(a))
         .post(s.url("/v1/checkin"))
         .json(&CheckinRequest {
+            link: None,
             os_family: None,
             signing_keys: vec![],
             journal_id: Some(journal),
@@ -184,6 +185,8 @@ async fn rule_filters_issues_and_expiry(pool: PgPool) {
             fallback_to_central: true,
             bandwidth_limit_mbps: None,
             disk_limit_gb: 10,
+            link_up_mbps: None,
+            link_down_mbps: None,
         },
         "admin",
     )

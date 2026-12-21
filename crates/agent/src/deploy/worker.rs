@@ -19,7 +19,7 @@ use super::logic::{
 };
 use super::state::DeployState;
 use crate::backoff::{jitter, with_jitter};
-use crate::client::{ClientError, DownloadError, ServerClient};
+use crate::client::{ClientError, Connection, DownloadError, ServerClient};
 use crate::collector::Collector;
 
 /// 安裝程式執行上限
@@ -37,9 +37,7 @@ pub const LOG_KEEP_DAYS: u64 = 30;
 #[derive(Debug, Clone)]
 pub struct Work {
     pub assignments: Vec<Assignment>,
-    pub server_url: String,
-    pub root_pem: String,
-    pub identity_pem: Option<String>,
+    pub server: Connection,
     /// 據點的分點快取（報到時中央下發）；None 表示向中央下載
     pub package_source: Option<protocol::branch::PackageSource>,
 }
@@ -331,7 +329,7 @@ impl<C: Collector, R: Runner> Worker<C, R> {
         w: &Work,
         now: time::OffsetDateTime,
     ) -> Option<time::OffsetDateTime> {
-        let client = match ServerClient::new(&w.server_url, &w.root_pem, w.identity_pem.clone()) {
+        let client = match w.server.client() {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!(error = %e, "deploy: cannot build client");
@@ -549,7 +547,7 @@ impl<C: Collector, R: Runner> Worker<C, R> {
         if let Some(src) = &w.package_source
             && self.cache_paused_until.is_none_or(|t| now >= t)
         {
-            match ServerClient::new(&src.url, &w.root_pem, w.identity_pem.clone()) {
+            match w.server.to_cache(&src.url).client() {
                 Ok(cache) => match cache.download(spec, file).await {
                     Ok(()) => {
                         self.source = Some(DownloadSource::Cache);

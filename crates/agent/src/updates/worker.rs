@@ -13,7 +13,7 @@ use tokio::sync::watch;
 use super::host::WuHost;
 use super::logic::{Decision, decide, last_patch_date};
 use super::state::UpdateState;
-use crate::client::ServerClient;
+use crate::client::Connection;
 use crate::collector::Collector;
 
 /// 原則沒變時多久重新檢查一次（衝突、待重開機）
@@ -25,9 +25,7 @@ pub const RESEND: time::Duration = time::Duration::hours(24);
 #[derive(Debug, Clone)]
 pub struct UpdateWork {
     pub policy: Option<UpdatePolicy>,
-    pub server_url: String,
-    pub root_pem: String,
-    pub identity_pem: Option<String>,
+    pub server: Connection,
 }
 
 pub struct UpdateWorker<C: Collector, H: WuHost> {
@@ -134,7 +132,7 @@ impl<C: Collector, H: WuHost> UpdateWorker<C, H> {
         let due = self.state.sent_hash.as_deref() != Some(hash.as_str())
             || self.state.sent_at.is_none_or(|t| t <= now - RESEND);
         if due {
-            match ServerClient::new(&w.server_url, &w.root_pem, w.identity_pem.clone()) {
+            match w.server.client() {
                 Ok(c) => match c.update_status(&status).await {
                     Ok(()) => {
                         self.state.sent_hash = Some(hash);

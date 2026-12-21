@@ -21,6 +21,7 @@ use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt;
 
 use crate::netio::Counted;
+use crate::traffic::{ConnTraffic, Traffic};
 
 /// 連線層的防護：未帶憑證的連線也能進來（/v1/enroll），所以必須限制資源。
 #[derive(Clone, Copy, Debug)]
@@ -101,6 +102,17 @@ pub async fn serve_mtls(
     app: Router,
     limits: ConnLimits,
 ) -> anyhow::Result<()> {
+    serve_counted(listener, config, app, limits, None).await
+}
+
+/// 同 [`serve_mtls`]；有 `traffic` 時每個請求都帶著所屬連線的 [`ConnTraffic`]
+pub async fn serve_counted(
+    listener: TcpListener,
+    config: Arc<ServerConfig>,
+    app: Router,
+    limits: ConnLimits,
+    traffic: Option<Arc<Traffic>>,
+) -> anyhow::Result<()> {
     let acceptor = TlsAcceptor::from(config);
     let slots = Arc::new(Semaphore::new(limits.max_conns));
     loop {
@@ -116,6 +128,7 @@ pub async fn serve_mtls(
         };
         let acceptor = acceptor.clone();
         let app = app.clone();
+        let traffic = traffic.clone();
         tokio::spawn(async move {
             let _permit = permit;
             let (tcp, count) = Counted::new(tcp);
@@ -131,10 +144,17 @@ pub async fn serve_mtls(
                 .map(|c| PeerCert {
                     fingerprint: crate::ca::fingerprint(c),
                 });
+            let conn_traffic = traffic.map(|t| {
+                let fp = peer.as_ref().map(|p| p.fingerprint.clone());
+                ConnTraffic::new(t, count.clone(), fp, remote.ip())
+            });
             let svc = hyper::service::service_fn(move |mut req: hyper::Request<Incoming>| {
                 req.extensions_mut().insert(ConnectInfo(remote));
                 if let Some(p) = &peer {
                     req.extensions_mut().insert(p.clone());
+                }
+                if let Some(t) = &conn_traffic {
+                    req.extensions_mut().insert(t.clone());
                 }
                 app.clone().oneshot(req)
             });

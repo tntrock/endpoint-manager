@@ -21,6 +21,8 @@ fn input(name: &str, cidrs: &[&str]) -> SiteInput {
         fallback_to_central: false,
         bandwidth_limit_mbps: Some(50),
         disk_limit_gb: 100,
+        link_up_mbps: None,
+        link_down_mbps: None,
     }
 }
 
@@ -59,6 +61,7 @@ async fn checkin(s: &TestServer, a: &common::TestAgent) -> protocol::CheckinResp
     s.client(Some(a))
         .post(s.url("/v1/checkin"))
         .json(&protocol::CheckinRequest {
+            link: None,
             os_family: None,
             signing_keys: vec![],
             journal_id: None,
@@ -158,6 +161,8 @@ async fn site_validation_and_delete(pool: PgPool) {
         input("壞網段", &["10.3.0.0"]),
         SiteInput {
             disk_limit_gb: 0,
+            link_up_mbps: None,
+            link_down_mbps: None,
             ..input("磁碟", &["10.3.0.0/16"])
         },
         SiteInput {

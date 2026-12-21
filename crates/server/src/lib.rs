@@ -39,6 +39,7 @@ pub mod stats;
 pub mod tls;
 pub mod tokens;
 pub mod totp;
+pub mod traffic;
 pub mod updates;
 pub mod web;
 
@@ -95,6 +96,8 @@ pub struct AppState {
     pub branch: Arc<branch::assign::BranchCache>,
     /// 監控指標（`/metrics`）
     pub metrics: Arc<metrics::Metrics>,
+    /// 各據點的流量
+    pub traffic: Arc<traffic::Traffic>,
     /// 管理網頁單一登入；None 表示關閉
     pub oidc: Option<Arc<oidc::Provider>>,
     /// 資料庫機密的加密金鑰；None 表示沒設定 `EM_SECRET_KEY_FILE`
@@ -133,6 +136,7 @@ impl AppState {
             updates: Arc::new(updates::assign::UpdatePolicyCache::default()),
             branch: Arc::new(branch::assign::BranchCache::default()),
             metrics: Arc::new(metrics::Metrics::default()),
+            traffic: Arc::default(),
             oidc: None,
             secrets: None,
         }
@@ -236,6 +240,10 @@ pub fn agent_router(state: AppState) -> Router {
             metrics::track,
         ))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            traffic::track,
+        ))
         .with_state(state)
 }
 
@@ -316,6 +324,7 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
     commands::worker::spawn(pool.clone());
     notify::worker::spawn(pool.clone(), state.notify.clone());
     retention::spawn(pool.clone(), state.metrics.clone());
+    traffic::spawn(pool.clone(), state.traffic.clone());
 
     let listener = tokio::net::TcpListener::bind(cfg.agent_listen).await?;
     tracing::info!(addr = %cfg.agent_listen, "agent API listening");
@@ -323,15 +332,25 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
     tracing::info!(addr = %cfg.web_listen, "admin web listening");
     let web_tls = tls::web_server_config(&cfg.ca_dir)?;
     tokio::select! {
-        r = tls::serve_mtls(listener, tls_cfg, agent_router(state.clone()), tls::ConnLimits::default()) => r?,
+        r = tls::serve_counted(listener, tls_cfg, agent_router(state.clone()), tls::ConnLimits::default(), Some(state.traffic.clone())) => r?,
         r = tls::serve_mtls(web_listener, web_tls, web::web_router(state.clone()), tls::ConnLimits::default()) => r?,
         _ = shutdown_signal() => tracing::info!("shutting down"),
     }
     // compose 的 stop_grace_period 為 30 秒，保留餘裕
-    state
-        .heartbeat
-        .flush_before_exit(&pool, Duration::from_secs(20))
-        .await;
+    let save_traffic = async {
+        let limit = Duration::from_secs(20);
+        match tokio::time::timeout(limit, state.traffic.flush(&pool, true)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => tracing::error!(error = %e, "final site traffic flush failed"),
+            Err(_) => tracing::error!("final site traffic flush timed out"),
+        }
+    };
+    tokio::join!(
+        state
+            .heartbeat
+            .flush_before_exit(&pool, Duration::from_secs(20)),
+        save_traffic
+    );
     Ok(())
 }
 

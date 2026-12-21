@@ -312,6 +312,8 @@ async fn create_site(s: &TestServer, name: &str, cidr: &str) -> i64 {
             fallback_to_central: true,
             bandwidth_limit_mbps: None,
             disk_limit_gb: 100,
+            link_up_mbps: None,
+            link_down_mbps: None,
         },
         "admin",
     )
@@ -358,6 +360,7 @@ async fn package_source(
         .client(Some(a))
         .post(s.url("/v1/checkin"))
         .json(&protocol::CheckinRequest {
+            link: None,
             os_family: None,
             signing_keys: vec![],
             journal_id: None,

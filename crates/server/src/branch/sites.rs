@@ -19,6 +19,9 @@ pub struct SiteInput {
     pub fallback_to_central: bool,
     pub bandwidth_limit_mbps: Option<i32>,
     pub disk_limit_gb: i32,
+    /// 分點對總部的線路頻寬（只用來計算使用率）
+    pub link_up_mbps: Option<i32>,
+    pub link_down_mbps: Option<i32>,
 }
 
 /// 正規化網段（主機位元清零，例如 10.1.2.3/16 → 10.1.0.0/16）；格式錯誤回 Err
@@ -90,6 +93,12 @@ fn validate(i: &SiteInput) -> anyhow::Result<Valid> {
             "頻寬上限要在 1–{MAX_LIMIT} Mbps"
         );
     }
+    for l in [i.link_up_mbps, i.link_down_mbps].into_iter().flatten() {
+        ensure!(
+            (1..=MAX_LIMIT).contains(&l),
+            "線路頻寬要在 1–{MAX_LIMIT} Mbps"
+        );
+    }
     let mut cidrs = vec![];
     for c in &i.cidrs {
         let s = cidr_string(&parse_cidr(c)?);
@@ -150,6 +159,8 @@ fn detail(id: i64, i: &SiteInput, v: &Valid) -> serde_json::Value {
         "fallback_to_central": i.fallback_to_central,
         "bandwidth_limit_mbps": i.bandwidth_limit_mbps,
         "disk_limit_gb": i.disk_limit_gb,
+        "link_up_mbps": i.link_up_mbps,
+        "link_down_mbps": i.link_down_mbps,
     })
 }
 
@@ -158,14 +169,17 @@ pub async fn create_site(pool: &PgPool, i: &SiteInput, actor: &str) -> anyhow::R
     let mut tx = pool.begin().await?;
     check_cidrs(&mut tx, 0, &v.cidrs).await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO sites (name, cidrs, fallback_to_central, bandwidth_limit_mbps, disk_limit_gb) \
-         VALUES ($1, $2::cidr[], $3, $4, $5) RETURNING id",
+        "INSERT INTO sites (name, cidrs, fallback_to_central, bandwidth_limit_mbps, disk_limit_gb, \
+                            link_up_mbps, link_down_mbps) \
+         VALUES ($1, $2::cidr[], $3, $4, $5, $6, $7) RETURNING id",
     )
     .bind(&v.name)
     .bind(&v.cidrs)
     .bind(i.fallback_to_central)
     .bind(i.bandwidth_limit_mbps)
     .bind(i.disk_limit_gb)
+    .bind(i.link_up_mbps)
+    .bind(i.link_down_mbps)
     .fetch_one(&mut *tx)
     .await
     .map_err(name_taken)?;
@@ -188,7 +202,8 @@ pub async fn update_site(pool: &PgPool, id: i64, i: &SiteInput, actor: &str) -> 
     check_cidrs(&mut tx, id, &v.cidrs).await?;
     let n = sqlx::query(
         "UPDATE sites SET name = $2, cidrs = $3::cidr[], fallback_to_central = $4, \
-         bandwidth_limit_mbps = $5, disk_limit_gb = $6, updated_at = now() WHERE id = $1",
+         bandwidth_limit_mbps = $5, disk_limit_gb = $6, link_up_mbps = $7, link_down_mbps = $8, \
+         updated_at = now() WHERE id = $1",
     )
     .bind(id)
     .bind(&v.name)
@@ -196,6 +211,8 @@ pub async fn update_site(pool: &PgPool, id: i64, i: &SiteInput, actor: &str) -> 
     .bind(i.fallback_to_central)
     .bind(i.bandwidth_limit_mbps)
     .bind(i.disk_limit_gb)
+    .bind(i.link_up_mbps)
+    .bind(i.link_down_mbps)
     .execute(&mut *tx)
     .await
     .map_err(name_taken)?

@@ -81,6 +81,7 @@ fn client(t: &Target, d: Option<&Device>) -> anyhow::Result<ServerClient> {
 
 fn checkin_req(ip: &str, section_hashes: BTreeMap<Section, String>) -> CheckinRequest {
     CheckinRequest {
+        link: None,
         os_family: None,
         signing_keys: vec![],
         journal_id: None,
