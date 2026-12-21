@@ -25,6 +25,7 @@ pub mod inventory;
 pub mod metrics;
 pub mod mfa;
 pub mod netdev;
+pub mod netio;
 pub mod network;
 pub mod notify;
 pub mod oidc;

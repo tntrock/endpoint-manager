@@ -20,6 +20,8 @@ use tokio::sync::Semaphore;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt;
 
+use crate::netio::Counted;
+
 /// 連線層的防護：未帶憑證的連線也能進來（/v1/enroll），所以必須限制資源。
 #[derive(Clone, Copy, Debug)]
 pub struct ConnLimits {
@@ -27,8 +29,13 @@ pub struct ConnLimits {
     pub handshake: Duration,
     /// 等待 HTTP 標頭的最長時間（防 slowloris）
     pub header_read: Duration,
-    /// 單一連線的最長存活時間，Agent 到期後重新連線即可
+    /// 單一連線的最長存活時間，到期後不再接受新的請求，Agent 重新連線即可。
+    /// 正在傳送的回應（下載套件）不會被切斷，只要持續有進度（見 `min_sent`）
     pub max_lifetime: Duration,
+    /// 超過 `max_lifetime` 後，每隔多久檢查一次傳送進度
+    pub progress_check: Duration,
+    /// 兩次檢查之間至少要送出的位元組數，不足就斷線（卡住的下載會佔住下載名額）
+    pub min_sent: u64,
     /// 同時連線數上限；滿了就暫停 accept（背壓）
     pub max_conns: usize,
 }
@@ -39,6 +46,8 @@ impl Default for ConnLimits {
             handshake: Duration::from_secs(10),
             header_read: Duration::from_secs(10),
             max_lifetime: Duration::from_secs(120),
+            progress_check: Duration::from_secs(60),
+            min_sent: 60 * 1024,
             max_conns: 10_000,
         }
     }
@@ -109,6 +118,7 @@ pub async fn serve_mtls(
         let app = app.clone();
         tokio::spawn(async move {
             let _permit = permit;
+            let (tcp, count) = Counted::new(tcp);
             let tls = match tokio::time::timeout(limits.handshake, acceptor.accept(tcp)).await {
                 Ok(Ok(s)) => s,
                 _ => return,
@@ -133,7 +143,26 @@ pub async fn serve_mtls(
                 .timer(TokioTimer::new())
                 .header_read_timeout(limits.header_read)
                 .serve_connection(TokioIo::new(tls), svc);
-            let _ = tokio::time::timeout(limits.max_lifetime, conn).await;
+            let mut conn = std::pin::pin!(conn);
+            if tokio::time::timeout(limits.max_lifetime, conn.as_mut())
+                .await
+                .is_ok()
+            {
+                return;
+            }
+            // 處理中的請求做完就關閉。只看送出的量：慢慢送請求內容的連線不算有進度
+            conn.as_mut().graceful_shutdown();
+            let mut sent = count.sent();
+            while tokio::time::timeout(limits.progress_check, conn.as_mut())
+                .await
+                .is_err()
+            {
+                let now = count.sent();
+                if now - sent < limits.min_sent {
+                    return;
+                }
+                sent = now;
+            }
         });
     }
 }
