@@ -35,6 +35,7 @@ pub mod scripts;
 pub mod settings;
 pub mod shares;
 pub mod signing;
+pub mod site_intervals;
 pub mod site_traffic;
 pub mod sites;
 pub mod software;
@@ -393,6 +394,10 @@ pub fn web_router(state: AppState) -> Router {
         .route("/sites/{id}", post(sites::update))
         .route("/sites/{id}/edit", get(sites::edit_form))
         .route("/sites/{id}/traffic", get(site_traffic::page))
+        .route(
+            "/sites/{id}/intervals",
+            get(site_intervals::page).post(site_intervals::save),
+        )
         .route("/sites/{id}/delete", post(sites::delete))
         .route("/tokens", get(tokens::list).post(tokens::create))
         .route("/tokens/{id}/revoke", post(tokens::revoke))

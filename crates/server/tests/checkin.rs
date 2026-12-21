@@ -206,6 +206,7 @@ async fn poisoned_row_does_not_block_other_devices(pool: PgPool) {
     let bad = s.enroll_ok(&tok, None, None).await;
     let good = s.enroll_ok(&tok, None, None).await;
     let hot = |user: &str| endpoint_server::heartbeat::HotFields {
+        checkin_secs: 60,
         seen_at: time::OffsetDateTime::now_utc(),
         ip: None,
         ips: vec![],

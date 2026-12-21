@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m %}
 {% block content %}
-<div class="page-head"><div><div class="crumb"><a href="/sites">據點與快取</a> ／ {% if id.is_some() %}編輯{% else %}新增{% endif %}</div><h1>{% if id.is_some() %}編輯據點{% else %}新增據點{% endif %}</h1></div></div>
+<div class="page-head"><div><div class="crumb"><a href="/sites">據點與快取</a> ／ {% if id.is_some() %}編輯{% else %}新增{% endif %}</div><h1>{% if id.is_some() %}編輯據點{% else %}新增據點{% endif %}</h1></div>{% if let Some(i) = id %}<div class="actions"><a class="btn" href="/sites/{{ i }}/intervals">間隔與逾時</a></div>{% endif %}</div>
 {% if let Some(e) = error %}<div class="notice error">{{ e }}</div>{% endif %}
 <form class="card" method="post" action="{% if let Some(i) = id %}/sites/{{ i }}{% else %}/sites{% endif %}">
   <input type="hidden" name="csrf" value="{{ nav.csrf }}">

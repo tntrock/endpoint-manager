@@ -47,8 +47,7 @@ const CHECKS: [Check; 3] = [
              JOIN devices d ON d.id = m.device_id AND d.status = 'active' \
              WHERE s.device_id = $1 AND s.last_seen = now() \
                AND NOT net_port_is_uplink(i.role, i.mac_count) AND {UNIQUE_MAC} \
-               AND d.last_seen_at < now() - make_interval(secs => greatest(300, 3 * coalesce( \
-                   (SELECT (value #>> '{}')::int FROM settings WHERE key = 'checkin_interval_secs'), 60))) \
+               AND d.last_seen_at < now() - make_interval(secs => greatest(300, 3 * d.checkin_secs)) \
              ORDER BY m.device_id, s.mac, s.vlan DESC",
     },
     Check {

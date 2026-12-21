@@ -99,6 +99,8 @@ pub struct Agent<C: Collector> {
     journal: Arc<Mutex<Journal>>,
     /// 連線品質計數，所有連到中央的工作共用
     link: Arc<LinkCounters>,
+    /// 上次報到時伺服器指定的請求逾時
+    request_timeout: Duration,
     /// 伺服器在上一次報到回應中表明接受事件
     server_supports_events: bool,
     /// 立即上傳事件的目標（伺服器支援時才有）
@@ -169,6 +171,7 @@ impl<C: Collector> Agent<C> {
             server_sections: vec![],
             journal: Arc::new(Mutex::new(Journal::open(dir))),
             link: Arc::default(),
+            request_timeout: crate::client::REQUEST_TIMEOUT,
             server_supports_events: false,
             push: Default::default(),
             registry_queries: vec![],
@@ -315,6 +318,7 @@ impl<C: Collector> Agent<C> {
             root_pem: self.root_pem.clone(),
             identity_pem: self.state.identity_pem(),
             link: Some(self.link.clone()),
+            timeout: self.request_timeout,
         }
     }
 
@@ -513,6 +517,8 @@ impl<C: Collector> Agent<C> {
         self.backoff.reset();
         self.backing_off = false;
         self.intervals = resp.collection_intervals.clone();
+        self.request_timeout = crate::client::request_timeout(resp.request_timeout_secs);
+        let server = self.connection();
         self.server_supports_events = resp.supports_events;
         let target = (resp.supports_events && resp.supports_event_push).then(|| server.clone());
         *self.push.lock().unwrap_or_else(|p| p.into_inner()) = target;
@@ -730,6 +736,7 @@ mod tests {
             root_pem: "r".into(),
             identity_pem: Some("SECRET".into()),
             link: None,
+            timeout: crate::client::REQUEST_TIMEOUT,
         };
         assert!(!format!("{server:?}").contains("SECRET"), "私鑰不能進記錄");
         assert!(update_work(&resp, &server).is_none(), "舊伺服器");

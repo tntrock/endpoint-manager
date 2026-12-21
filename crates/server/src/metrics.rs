@@ -264,10 +264,6 @@ impl Metrics {
 /// 收集時的資料庫查詢
 async fn render_db(pool: &PgPool) -> Result<String, sqlx::Error> {
     let mut out = String::new();
-    let settings = crate::db::load_settings(pool).await?;
-    let cutoff = time::OffsetDateTime::now_utc()
-        - time::Duration::seconds(3 * i64::from(settings.checkin_interval_secs));
-
     let rows: Vec<(String, String, i64)> = sqlx::query_as(
         "SELECT os_family, status, count(*) FROM devices GROUP BY 1, 2 ORDER BY 1, 2",
     )
@@ -287,9 +283,8 @@ async fn render_db(pool: &PgPool) -> Result<String, sqlx::Error> {
 
     let rows: Vec<(String, i64)> = sqlx::query_as(
         "SELECT os_family, count(*) FROM devices \
-         WHERE status = 'active' AND last_seen_at >= $1 GROUP BY 1 ORDER BY 1",
+         WHERE status = 'active' AND device_online(last_seen_at, checkin_secs) GROUP BY 1 ORDER BY 1",
     )
-    .bind(cutoff)
     .fetch_all(pool)
     .await?;
     // 沒有在線裝置時也輸出 0，告警規則才有值可比

@@ -50,6 +50,13 @@ pub async fn checkin(
     // 端點時鐘可能不準：夾限而不拒絕，避免該電腦永遠報到失敗
     let boot_time = req.boot_time.clamp(earliest, now);
 
+    let branch = st.branch.get_throttled(&st.pool).await?;
+    let site = branch.site_of(&req.ip_addresses);
+    let mut settings = load_settings(&st.pool).await?;
+    if let Some(s) = site {
+        settings = s.overrides.apply(settings);
+    }
+
     st.heartbeat.record(
         device.device_id,
         HotFields {
@@ -60,6 +67,8 @@ pub async fn checkin(
             boot_time,
             agent_version: req.agent_version.clone(),
             section_errors: serde_json::to_value(&req.section_errors).expect("serializable"),
+            // 上限 7 天，不會溢位
+            checkin_secs: settings.checkin_interval_secs as i32,
         },
     );
 
@@ -73,7 +82,6 @@ pub async fn checkin(
         .filter_map(|(s, h)| Section::parse(&s).map(|s| (s, h)))
         .collect();
 
-    let settings = load_settings(&st.pool).await?;
     let rules = st.rules.get_throttled(&st.pool).await?;
     // 只有使用中的裝置會收到派送、更新原則與遠端指令
     let (group_id, status, stored_os, stored_keys): (Option<i64>, String, String, Vec<String>) =
@@ -126,8 +134,6 @@ pub async fn checkin(
 
     let deploy = st.deploy.get_throttled(&st.pool).await?;
     let updates = st.updates.get_throttled(&st.pool).await?;
-    let branch = st.branch.get_throttled(&st.pool).await?;
-    let site = branch.site_of(&req.ip_addresses);
     if let Some(Extension(c)) = conn {
         c.checked_in(
             site.map(|s| s.site_id),
@@ -175,6 +181,7 @@ pub async fn checkin(
             .collect(),
         supports_events: true,
         supports_event_push: true,
+        request_timeout_secs: site.and_then(|s| s.overrides.request_timeout),
         events_ack,
     }))
 }

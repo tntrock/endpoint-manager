@@ -87,7 +87,7 @@ async fn slow_download_outlives_connection_lifetime() {
     let limits = ConnLimits {
         max_lifetime: Duration::from_millis(300),
         progress_check: Duration::from_millis(500),
-        min_sent: 1024,
+        min_progress: 1024,
         ..ConnLimits::default()
     };
     let (addr, root) = slow_download_server(20, limits).await;
@@ -105,7 +105,7 @@ async fn stalled_download_is_closed() {
     let limits = ConnLimits {
         max_lifetime: Duration::from_millis(300),
         progress_check: Duration::from_millis(500),
-        min_sent: 1024,
+        min_progress: 1024,
         ..ConnLimits::default()
     };
     // 遠大於兩端的 TCP 緩衝區，伺服器一定會停在寫入
@@ -121,4 +121,35 @@ async fn stalled_download_is_closed() {
         while let Ok(Some(_)) = r.chunk().await {}
     });
     assert!(drained.await.is_ok(), "stalled connection is still open");
+}
+
+/// 帶憑證的慢速上傳超過連線的最長存活時間：據點放寬請求逾時才有用。沒有憑證的照樣切斷
+#[sqlx::test(migrations = false)]
+async fn slow_upload_needs_a_certificate_to_outlive_the_connection(pool: PgPool) {
+    let limits = ConnLimits {
+        max_lifetime: Duration::from_millis(300),
+        progress_check: Duration::from_millis(500),
+        min_progress: 1024,
+        ..ConnLimits::default()
+    };
+    let s = TestServer::start_with(pool, limits).await;
+    let tok = s.create_token(1).await;
+    let a = s.enroll_ok(&tok, None, None).await;
+    let upload = |c: reqwest::Client| {
+        let body = reqwest::Body::wrap_stream(futures_util::stream::unfold(0, |i| async move {
+            if i == 20 {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Some((Ok::<_, std::io::Error>(vec![b' '; 4096]), i + 1))
+        }));
+        let rb = c.post(s.url("/v1/enroll"));
+        rb.header("content-type", "application/json")
+            .body(body)
+            .send()
+    };
+    // 內容是空白，解析失敗回 4xx：重點是連線有撐到讀完
+    let r = upload(s.client(Some(&a))).await.unwrap();
+    assert!(r.status().is_client_error(), "{}", r.status());
+    assert!(upload(s.client(None)).await.is_err());
 }

@@ -11,7 +11,6 @@ use uuid::Uuid;
 
 use super::auth::{AdminSession, Nav, Session};
 use super::chart::{self, LineChart};
-use super::devices::online_cutoff;
 use super::{fmt_time, render};
 use crate::AppState;
 use crate::compliance::rules::Severity;
@@ -123,8 +122,7 @@ pub(super) async fn overview(
     days: i32,
     baseline_days_ago: Option<i64>,
 ) -> Result<Overview, AppError> {
-    let cutoff = online_cutoff(st).await?;
-    let now = stats::live(&st.pool, s.all_devices(), &s.groups, cutoff).await?;
+    let now = stats::live(&st.pool, s.all_devices(), &s.groups).await?;
     let today = today(st);
     let trend = stats::trend(&st.pool, s.all_devices(), &s.groups, today, days).await?;
     let base = match baseline_days_ago {
@@ -241,14 +239,14 @@ pub(super) async fn sites(st: &AppState, s: &Session) -> Result<Vec<SiteRow>, sq
     if !any {
         return Ok(vec![]);
     }
-    let cutoff = online_cutoff(st).await?;
     // 符合多個據點時取網段最精確的（與派送的套件來源相同）
     let sql = format!(
         "SELECT site.name, count(*), \
-                count(*) FILTER (WHERE d.last_seen_at > $3 AND NOT v.bad), \
-                count(*) FILTER (WHERE d.last_seen_at > $3 AND v.bad), \
-                count(*) FILTER (WHERE d.last_seen_at IS NULL OR d.last_seen_at <= $3) \
+                count(*) FILTER (WHERE o.online AND NOT v.bad), \
+                count(*) FILTER (WHERE o.online AND v.bad), \
+                count(*) FILTER (WHERE NOT o.online) \
          FROM devices d \
+         CROSS JOIN LATERAL (SELECT device_online(d.last_seen_at, d.checkin_secs) AS online) o \
          CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM device_violations x \
              WHERE x.device_id = d.id AND x.status = 'violating') AS bad) v \
          LEFT JOIN LATERAL (SELECT s.id, s.name FROM sites s, unnest(s.cidrs) c \
@@ -259,7 +257,6 @@ pub(super) async fn sites(st: &AppState, s: &Session) -> Result<Vec<SiteRow>, sq
     let rows: Vec<(Option<String>, i64, i64, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(s.all_devices())
         .bind(&s.groups)
-        .bind(cutoff)
         .fetch_all(&st.pool)
         .await?;
     Ok(rows
@@ -641,15 +638,13 @@ pub(super) async fn device_counts(
     st: &AppState,
     s: &Session,
 ) -> Result<(i64, i64, i64), sqlx::Error> {
-    let cutoff = online_cutoff(st).await?;
     sqlx::query_as(
         "SELECT count(*) FILTER (WHERE status NOT IN ('retired', 'pending_approval')), \
                 count(*) FILTER (WHERE status NOT IN ('retired', 'pending_approval') \
-                                   AND last_seen_at > $1), \
+                                   AND device_online(last_seen_at, checkin_secs)), \
                 count(*) FILTER (WHERE status = 'duplicate_suspect') \
-         FROM devices d WHERE ($2::bool OR d.group_id = ANY($3::bigint[]))",
+         FROM devices d WHERE ($1::bool OR d.group_id = ANY($2::bigint[]))",
     )
-    .bind(cutoff)
     .bind(s.all_devices())
     .bind(&s.groups)
     .fetch_one(&st.pool)
