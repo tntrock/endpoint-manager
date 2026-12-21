@@ -53,13 +53,17 @@ pub struct PeerCert {
 pub fn server_config(ca_dir: &Path) -> anyhow::Result<Arc<ServerConfig>> {
     let mut roots = RootCertStore::empty();
     roots.add(CertificateDer::from_pem_file(ca_dir.join("root.pem"))?)?;
-    let verifier = WebPkiClientVerifier::builder(Arc::new(roots))
-        .allow_unauthenticated()
-        .build()?;
+    let verifier = WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        protocol::tls::shared_provider(),
+    )
+    .allow_unauthenticated()
+    .build()?;
     let certs =
         CertificateDer::pem_file_iter(ca_dir.join("server.pem"))?.collect::<Result<Vec<_>, _>>()?;
     let key = PrivateKeyDer::from_pem_file(ca_dir.join("server.key"))?;
-    let mut cfg = ServerConfig::builder()
+    let mut cfg = ServerConfig::builder_with_provider(protocol::tls::shared_provider())
+        .with_safe_default_protocol_versions()?
         .with_client_cert_verifier(verifier)
         .with_single_cert(certs, key)?;
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -71,7 +75,8 @@ pub fn web_server_config(ca_dir: &Path) -> anyhow::Result<Arc<ServerConfig>> {
     let certs =
         CertificateDer::pem_file_iter(ca_dir.join("server.pem"))?.collect::<Result<Vec<_>, _>>()?;
     let key = PrivateKeyDer::from_pem_file(ca_dir.join("server.key"))?;
-    let mut cfg = ServerConfig::builder()
+    let mut cfg = ServerConfig::builder_with_provider(protocol::tls::shared_provider())
+        .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_single_cert(certs, key)?;
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];

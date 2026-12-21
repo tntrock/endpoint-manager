@@ -108,8 +108,13 @@ pub fn tls_config(root_pem: &str, slot: Arc<CertSlot>) -> anyhow::Result<Arc<Ser
     for c in CertificateDer::pem_slice_iter(root_pem.as_bytes()) {
         roots.add(c?)?;
     }
-    let verifier = WebPkiClientVerifier::builder(Arc::new(roots)).build()?;
-    let mut cfg = ServerConfig::builder()
+    let verifier = WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        protocol::tls::shared_provider(),
+    )
+    .build()?;
+    let mut cfg = ServerConfig::builder_with_provider(protocol::tls::shared_provider())
+        .with_safe_default_protocol_versions()?
         .with_client_cert_verifier(verifier)
         .with_cert_resolver(slot);
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];

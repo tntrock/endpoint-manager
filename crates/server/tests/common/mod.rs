@@ -62,7 +62,7 @@ impl TestServer {
         oidc: Option<endpoint_server::oidc::OidcConfig>,
         secrets: bool,
     ) -> TestServer {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        protocol::tls::install_provider();
         let dir = tempfile::tempdir().unwrap();
         ca::init_ca(dir.path(), vec!["localhost".into()]).unwrap();
         db::migrate(&pool).await.unwrap();

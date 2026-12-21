@@ -25,7 +25,7 @@ pub struct Env {
 /// 中央憑證含 127.0.0.1；不呼叫 with_installer，所以 server_names 是空的，
 /// 快取用 127.0.0.1 當名稱不會被拒絕
 pub async fn central(pool: PgPool) -> Env {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    protocol::tls::install_provider();
     let pki = tempfile::tempdir().unwrap();
     ca::init_ca(pki.path(), vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
     db::migrate(&pool).await.unwrap();

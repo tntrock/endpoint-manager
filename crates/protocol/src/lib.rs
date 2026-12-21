@@ -8,6 +8,7 @@ pub mod netdev;
 pub mod regpath;
 pub mod signing;
 pub mod timefmt;
+pub mod tls;
 pub mod update;
 
 use std::collections::BTreeMap;

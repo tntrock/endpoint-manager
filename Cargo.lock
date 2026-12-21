@@ -1809,6 +1809,7 @@ dependencies = [
  "base64 0.23.1",
  "hex",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",

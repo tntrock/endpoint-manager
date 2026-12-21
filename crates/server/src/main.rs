@@ -18,9 +18,10 @@ async fn main() -> anyhow::Result<()> {
             tracing_subscriber::EnvFilter::from_default_env().add_directive("info".parse()?),
         )
         .init();
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .map_err(|_| anyhow::anyhow!("crypto provider already installed"))?;
+    anyhow::ensure!(
+        protocol::tls::install_provider(),
+        "crypto provider already installed"
+    );
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
