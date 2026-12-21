@@ -245,3 +245,17 @@ docker exec -i em-postgres psql -U postgres -d em_load -v sha=<sha256> -v size=<
 ./loadsim cache-deploy --server https://127.0.0.1:18443 --root pki/root.pem --devices devices.json --count 5000 --concurrency 300
 grep -c "package downloaded from central" cache.log            # 應為 1
 ```
+
+## 據點流量計數與 TCP_NODELAY（2026-12-22）
+
+1,000 台、每秒 500 次報到、20 秒，伺服器與 loadsim 在同一台電腦（WSL），資料庫在記憶體。每次請求都新建 TLS 連線。
+
+| 版本 | p50 | p99 | 錯誤 |
+|---|---|---|---|
+| 加上據點流量計數、連線品質與據點覆寫之前（c75c653） | 48.7 ms | 54.3 ms | 0 |
+| 之後（9b181c7） | 48.7 ms | 53.9 ms | 0 |
+| 再加上 `TCP_NODELAY` | **6.4 ms** | **8.9 ms** | 0 |
+
+流量計數沒有可量到的影響，伺服器的 CPU 時間也相同。
+
+原本的 48 ms 大多在等：握手後的工作階段票證與回應是兩次小量寫入，Nagle 演算法讓回應等到對方的延遲確認（約 40 ms）才送出。

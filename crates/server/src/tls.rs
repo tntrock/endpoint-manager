@@ -131,6 +131,8 @@ pub async fn serve_counted(
         let traffic = traffic.clone();
         tokio::spawn(async move {
             let _permit = permit;
+            // 握手後的票證與回應是兩次小量寫入：不關掉 Nagle，回應會等對方的延遲確認（約 40 毫秒）
+            let _ = tcp.set_nodelay(true);
             let (tcp, count) = Counted::new(tcp);
             let tls = match tokio::time::timeout(limits.handshake, acceptor.accept(tcp)).await {
                 Ok(Ok(s)) => s,

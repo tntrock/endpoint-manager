@@ -259,6 +259,8 @@ pub async fn serve(
         let app = app.clone();
         tokio::spawn(async move {
             let _permit = permit;
+            // 同中央：不關掉 Nagle，回應會多等約 40 毫秒
+            let _ = tcp.set_nodelay(true);
             let tls = match tokio::time::timeout(HANDSHAKE, acceptor.accept(tcp)).await {
                 Ok(Ok(s)) => s,
                 _ => return,
