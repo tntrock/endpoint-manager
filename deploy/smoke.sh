@@ -4,6 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export EM_DB_PASSWORD=smoke-test-password
 export EM_METRICS_TOKEN=smoke-metrics-token-0123456789abcdef
+# CI 主機的 443 有時已被佔用
+export EM_WEB_PORT=9443
 docker compose build
 mkdir -p pki agent
 sudo chown 65532:65532 pki
@@ -14,10 +16,10 @@ for _ in $(seq 60); do
   sleep 2
 done
 curl -skf --max-time 5 https://localhost:8443/healthz
-test "$(curl -sk --max-time 5 -o /dev/null -w '%{http_code}' https://localhost/login)" = 200
-metrics=$(curl -skf --max-time 5 -H "Authorization: Bearer $EM_METRICS_TOKEN" https://localhost/metrics)
+test "$(curl -sk --max-time 5 -o /dev/null -w '%{http_code}' https://localhost:$EM_WEB_PORT/login)" = 200
+metrics=$(curl -skf --max-time 5 -H "Authorization: Bearer $EM_METRICS_TOKEN" https://localhost:$EM_WEB_PORT/metrics)
 grep -qx "em_metrics_db_up 1" <<<"$metrics"
-test "$(curl -sk --max-time 5 -o /dev/null -w '%{http_code}' https://localhost/metrics)" = 401
+test "$(curl -sk --max-time 5 -o /dev/null -w '%{http_code}' https://localhost:$EM_WEB_PORT/metrics)" = 401
 # 更新伺服器憑證：重新啟動後用新憑證，原本的根憑證仍然驗得過
 before=$(sha256sum pki/server.pem)
 docker run --rm -v "$PWD/pki:/pki" endpoint-manager-server server-cert-renew /pki
