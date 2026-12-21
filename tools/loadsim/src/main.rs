@@ -48,9 +48,7 @@ fn print(r: &Report) {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .map_err(|_| anyhow::anyhow!("crypto provider already installed"))?;
+    endpoint_agent::install_crypto_provider()?;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().cloned() else {
         bail!("{USAGE}")

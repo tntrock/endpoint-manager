@@ -17,7 +17,7 @@ fn required(args: &[String], name: &str) -> anyhow::Result<String> {
 }
 
 fn main() -> ExitCode {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = endpoint_cache::install_crypto_provider();
     let args: Vec<String> = std::env::args().collect();
     let dir = flag(&args, "--data-dir")
         .map(PathBuf::from)

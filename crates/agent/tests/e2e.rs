@@ -27,7 +27,7 @@ impl Env {
 }
 
 async fn env(pool: PgPool, token_uses: i32) -> Env {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = endpoint_agent::install_crypto_provider();
     let pki = tempfile::tempdir().unwrap();
     ca::init_ca(pki.path(), vec!["127.0.0.1".into()]).unwrap();
     db::migrate(&pool).await.unwrap();
@@ -136,7 +136,7 @@ async fn client_maps_status_codes(pool: PgPool) {
 /// 封包被丟棄的位址：沒有連線逾時時要等到整個請求逾時（60 秒）
 #[tokio::test]
 async fn connect_timeout_is_short() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = endpoint_agent::install_crypto_provider();
     let pki = tempfile::tempdir().unwrap();
     ca::init_ca(pki.path(), vec!["127.0.0.1".into()]).unwrap();
     let root = std::fs::read_to_string(pki.path().join("root.pem")).unwrap();
@@ -153,7 +153,7 @@ async fn connect_timeout_is_short() {
 
 #[tokio::test]
 async fn unreachable_server_is_retry() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = endpoint_agent::install_crypto_provider();
     let pki = tempfile::tempdir().unwrap();
     ca::init_ca(pki.path(), vec!["127.0.0.1".into()]).unwrap();
     let root = std::fs::read_to_string(pki.path().join("root.pem")).unwrap();

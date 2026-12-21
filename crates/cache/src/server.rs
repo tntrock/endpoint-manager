@@ -102,14 +102,23 @@ impl ResolvesServerCert for CertSlot {
     }
 }
 
+/// 使用行程已安裝的加密後端
+fn crypto_provider() -> anyhow::Result<Arc<rustls::crypto::CryptoProvider>> {
+    rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("crypto provider not installed"))
+}
+
 /// 一定要帶用戶端憑證，信任錨是中央的 root.pem
 pub fn tls_config(root_pem: &str, slot: Arc<CertSlot>) -> anyhow::Result<Arc<ServerConfig>> {
     let mut roots = RootCertStore::empty();
     for c in CertificateDer::pem_slice_iter(root_pem.as_bytes()) {
         roots.add(c?)?;
     }
-    let verifier = WebPkiClientVerifier::builder(Arc::new(roots)).build()?;
-    let mut cfg = ServerConfig::builder()
+    let verifier =
+        WebPkiClientVerifier::builder_with_provider(Arc::new(roots), crypto_provider()?).build()?;
+    let mut cfg = ServerConfig::builder_with_provider(crypto_provider()?)
+        .with_safe_default_protocol_versions()?
         .with_client_cert_verifier(verifier)
         .with_cert_resolver(slot);
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];

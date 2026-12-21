@@ -24,9 +24,15 @@ async fn idle_unauthenticated_connection_is_closed(pool: PgPool) {
     roots
         .add(CertificateDer::from_pem_slice(s.root_pem.as_bytes()).unwrap())
         .unwrap();
-    let cfg = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let cfg = rustls::ClientConfig::builder_with_provider(
+        rustls::crypto::CryptoProvider::get_default()
+            .unwrap()
+            .clone(),
+    )
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     let connector = tokio_rustls::TlsConnector::from(Arc::new(cfg));
     let tcp = TcpStream::connect(s.addr).await.unwrap();
     let mut tls = connector
