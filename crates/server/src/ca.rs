@@ -12,6 +12,71 @@ use time::Duration;
 use uuid::Uuid;
 
 pub const DEVICE_CERT_DAYS: i64 = 365;
+const SERVER_CERT_DAYS: i64 = 825;
+/// 到期前這麼多天開始提醒
+pub const EXPIRY_WARN_DAYS: i64 = 60;
+
+/// 伺服器自己的憑證與到期日。伺服器憑證過期時，所有 Agent 會同時連不上
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CertExpiry {
+    /// 檔名去掉 .pem：server、intermediate、root
+    pub name: &'static str,
+    pub label: &'static str,
+    pub not_after: time::OffsetDateTime,
+}
+
+impl CertExpiry {
+    /// 剩下幾天；已過期是負數或 0
+    pub fn days_left(&self, now: time::OffsetDateTime) -> i64 {
+        (self.not_after - now).whole_days()
+    }
+
+    pub fn expires_soon(&self, now: time::OffsetDateTime) -> bool {
+        self.days_left(now) < EXPIRY_WARN_DAYS
+    }
+}
+
+/// 快到期的憑證寫進日誌；回傳有幾張
+pub fn warn_expiring(certs: &[CertExpiry], now: time::OffsetDateTime) -> usize {
+    let soon = certs.iter().filter(|c| c.expires_soon(now));
+    soon.inspect(
+        |c| tracing::warn!(cert = c.name, not_after = %c.not_after, "certificate expires soon"),
+    )
+    .count()
+}
+
+/// 檔案裡第一張憑證
+fn first_cert(path: &Path) -> anyhow::Result<rustls::pki_types::CertificateDer<'static>> {
+    use rustls::pki_types::{CertificateDer, pem::PemObject};
+    CertificateDer::pem_file_iter(path)
+        .with_context(|| format!("reading {}", path.display()))?
+        .next()
+        .with_context(|| format!("{} is empty", path.display()))?
+        .with_context(|| format!("parsing {}", path.display()))
+}
+
+fn not_after(path: &Path) -> anyhow::Result<time::OffsetDateTime> {
+    let der = first_cert(path)?;
+    let (_, cert) = x509_parser::parse_x509_certificate(&der)?;
+    Ok(cert.validity().not_after.to_datetime())
+}
+
+pub fn expiries(dir: &Path) -> anyhow::Result<Vec<CertExpiry>> {
+    [
+        ("server", "伺服器憑證"),
+        ("intermediate", "中繼 CA"),
+        ("root", "根 CA"),
+    ]
+    .into_iter()
+    .map(|(name, label)| {
+        Ok(CertExpiry {
+            name,
+            label,
+            not_after: not_after(&dir.join(format!("{name}.pem")))?,
+        })
+    })
+    .collect()
+}
 
 pub struct IssuedCert {
     pub serial: String,
@@ -28,12 +93,8 @@ pub struct Ca {
 
 /// server.pem 第一張（伺服器）憑證的 SAN：DNS 名稱與 IP。
 pub fn server_names(dir: &Path) -> anyhow::Result<Vec<String>> {
-    use rustls::pki_types::{CertificateDer, pem::PemObject};
     use x509_parser::extensions::GeneralName;
-    let pem = std::fs::read(dir.join("server.pem")).context("reading server.pem")?;
-    let der = CertificateDer::pem_slice_iter(&pem)
-        .next()
-        .context("server.pem is empty")??;
+    let der = first_cert(&dir.join("server.pem"))?;
     let (_, cert) = x509_parser::parse_x509_certificate(&der)?;
     let mut names = Vec::new();
     if let Some(san) = cert.subject_alternative_name()? {
@@ -119,14 +180,12 @@ pub fn init_ca(dir: &Path, server_names: Vec<String>) -> anyhow::Result<()> {
     let int_key_pem = int_key.serialize_pem();
     let int_issuer = Issuer::new(int_params, int_key);
 
-    let mut srv_params = CertificateParams::new(server_names)?;
-    srv_params.distinguished_name = cn("Endpoint Manager Server");
-    srv_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    srv_params.use_authority_key_identifier_extension = true;
-    srv_params.not_before = to_time(now - Duration::minutes(5));
-    srv_params.not_after = to_time(now + Duration::days(825));
-    let srv_key = KeyPair::generate()?;
-    let srv_cert = srv_params.signed_by(&srv_key, &int_issuer)?;
+    let (srv_cert, srv_key) = issue_server_cert(
+        server_names,
+        &int_issuer,
+        now,
+        now + Duration::days(SERVER_CERT_DAYS),
+    )?;
 
     std::fs::write(dir.join("root.pem"), root_cert.pem())?;
     write_secret(&dir.join("root.key"), &root_key_pem)?;
@@ -134,10 +193,68 @@ pub fn init_ca(dir: &Path, server_names: Vec<String>) -> anyhow::Result<()> {
     write_secret(&dir.join("intermediate.key"), &int_key_pem)?;
     std::fs::write(
         dir.join("server.pem"),
-        format!("{}{}", srv_cert.pem(), int_cert.pem()),
+        format!("{}{}", srv_cert, int_cert.pem()),
     )?;
-    write_secret(&dir.join("server.key"), &srv_key.serialize_pem())?;
+    write_secret(&dir.join("server.key"), &srv_key)?;
     Ok(())
+}
+
+/// 簽發伺服器憑證；回傳（憑證, 私鑰）的 PEM
+fn issue_server_cert(
+    names: Vec<String>,
+    issuer: &Issuer<'_, KeyPair>,
+    now: time::OffsetDateTime,
+    not_after: time::OffsetDateTime,
+) -> anyhow::Result<(String, String)> {
+    let mut params = CertificateParams::new(names)?;
+    params.distinguished_name = cn("Endpoint Manager Server");
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    params.use_authority_key_identifier_extension = true;
+    params.not_before = to_time(now - Duration::minutes(5));
+    params.not_after = to_time(not_after);
+    let key = KeyPair::generate()?;
+    let cert = params.signed_by(&key, issuer)?;
+    Ok((cert.pem(), key.serialize_pem()))
+}
+
+/// 重新簽發伺服器憑證（新的金鑰）。`names` 空白時沿用現有憑證的名稱；舊檔改名為 `*.old`。
+/// Agent 只信任根憑證，所以不必更新 Agent。回傳新的到期日，伺服器重新啟動後生效
+pub fn renew_server_cert(
+    dir: &Path,
+    names: Vec<String>,
+    now: time::OffsetDateTime,
+) -> anyhow::Result<time::OffsetDateTime> {
+    let int_path = dir.join("intermediate.pem");
+    let int_pem = std::fs::read_to_string(&int_path).context("reading intermediate.pem")?;
+    let int_der = first_cert(&int_path)?;
+    let old = first_cert(&dir.join("server.pem"))?;
+    {
+        let (_, int) = x509_parser::parse_x509_certificate(&int_der)?;
+        let (_, old) = x509_parser::parse_x509_certificate(&old)?;
+        anyhow::ensure!(
+            old.issuer() == int.subject(),
+            "server.pem was not issued by this CA; renew it where it came from"
+        );
+    }
+    let int_expiry = not_after(&int_path)?;
+    anyhow::ensure!(int_expiry > now, "the intermediate CA has expired");
+    let names = if names.is_empty() {
+        server_names(dir)?
+    } else {
+        names
+    };
+    // 不能比簽發它的中繼 CA 晚到期
+    let expiry = to_time((now + Duration::days(SERVER_CERT_DAYS)).min(int_expiry));
+    let ca = Ca::load(dir)?;
+    let (cert, key) = issue_server_cert(names, &ca.issuer, now, expiry)?;
+    // 先寫好新檔再換：寫到一半失敗時，現有的憑證還在
+    std::fs::write(dir.join("server.pem.new"), format!("{cert}{int_pem}"))?;
+    write_secret(&dir.join("server.key.new"), &key)?;
+    for f in ["server.pem", "server.key"] {
+        std::fs::rename(dir.join(f), dir.join(format!("{f}.old")))?;
+        std::fs::rename(dir.join(format!("{f}.new")), dir.join(f))?;
+    }
+    Ok(expiry)
 }
 
 impl Ca {
@@ -270,6 +387,50 @@ mod tests {
                 < 5
         );
         assert_eq!(ca.chain_pem().matches("BEGIN CERTIFICATE").count(), 2);
+    }
+
+    #[test]
+    fn server_cert_can_be_renewed() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        init_ca(d, vec!["em.example.com".into(), "10.0.0.5".into()]).unwrap();
+        let before = expiries(d).unwrap();
+        let old_key = std::fs::read(d.join("server.key")).unwrap();
+        let later = time::OffsetDateTime::now_utc() + Duration::days(800);
+        assert_eq!(before[0].days_left(later), 24);
+        assert_eq!(warn_expiring(&before, later), 1, "只有伺服器憑證");
+        assert_eq!(warn_expiring(&before, later - Duration::days(100)), 0);
+
+        // 沒指定名稱：沿用；不需要離線保存的 root.key
+        std::fs::remove_file(d.join("root.key")).unwrap();
+        let until = renew_server_cert(d, vec![], later).unwrap();
+        assert_eq!(server_names(d).unwrap(), ["em.example.com", "10.0.0.5"]);
+        let after = expiries(d).unwrap();
+        assert_eq!(after[0].not_after, until);
+        assert_eq!(after[0].days_left(later), 824);
+        assert_eq!(after[1..], before[1..]);
+        assert_eq!(std::fs::read(d.join("server.key.old")).unwrap(), old_key);
+        assert_ne!(std::fs::read(d.join("server.key")).unwrap(), old_key);
+
+        // 不會比中繼 CA 晚到期；中繼 CA 過期就不能簽
+        let near_end = before[1].not_after - Duration::days(10);
+        let until = renew_server_cert(d, vec!["new.example.com".into()], near_end).unwrap();
+        assert_eq!(until, before[1].not_after);
+        assert_eq!(server_names(d).unwrap(), ["new.example.com"]);
+        assert!(renew_server_cert(d, vec![], before[1].not_after).is_err());
+    }
+
+    /// 換成其他 CA 簽發的憑證後，不能用自己的蓋掉
+    #[test]
+    fn foreign_server_cert_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        init_ca(dir.path(), vec!["localhost".into()]).unwrap();
+        let key = KeyPair::generate().unwrap();
+        let cert = CertificateParams::default().self_signed(&key).unwrap();
+        std::fs::write(dir.path().join("server.pem"), cert.pem()).unwrap();
+        let now = time::OffsetDateTime::now_utc();
+        let e = renew_server_cert(dir.path(), vec![], now).unwrap_err();
+        assert!(e.to_string().contains("not issued by this CA"), "{e}");
     }
 
     #[test]

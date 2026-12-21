@@ -128,6 +128,16 @@ flowchart LR
 - Agent 與快取以 `root.pem` 驗證中央；中央以中繼 CA 驗證 Agent 與快取的用戶端憑證。
 - 管理網頁預設使用同一張伺服器憑證。瀏覽器需要信任 `root.pem`（可用 GPO 發到 IT 人員的電腦），或改用公司 CA 簽發的憑證。
 - `root.key` 只在重新產生中繼 CA 時需要，平時請離線保存。
+- **伺服器憑證要在 825 天內更新**，過期後所有 Agent 會同時連不上。到期前 60 天，總覽的「需要處理」、設定頁與伺服器日誌會提醒，也可以用 `em_certificate_expiry_timestamp_seconds` 設告警。更新後重新啟動伺服器即可，Agent 不用處理：
+
+  ```bash
+  docker run --rm -v "$PWD/pki:/pki" endpoint-manager-server server-cert-renew /pki
+  docker compose restart server
+  ```
+
+  - 沿用原本的名稱；要改名稱或加 IP，就在 `/pki` 後面列出全部名稱。
+  - 不需要 `root.key`。舊檔保留為 `server.pem.old`、`server.key.old`，出問題時可以換回來。
+  - 改用其他 CA 簽發的憑證時，這個指令會拒絕執行，請向原本的 CA 更新。
 
 ## 部署
 
@@ -808,6 +818,7 @@ scrape_configs:
 | `em_heartbeat_buffered`、`em_db_pool_connections` | 尚未寫入的報到數、資料庫連線數 |
 | `em_table_rows_estimate{table}`、`em_database_size_bytes` | 主要資料表的估計列數、資料庫大小 |
 | `em_retention_deleted_total{kind}`、`em_retention_last_success_timestamp_seconds` | 資料保留清除的列數、最近一次成功的時間 |
+| `em_certificate_expiry_timestamp_seconds{cert}` | 伺服器憑證、中繼 CA、根 CA 的到期時間 |
 | `em_metrics_db_up` | 這次收集時資料庫查詢是否成功 |
 
 告警範例：

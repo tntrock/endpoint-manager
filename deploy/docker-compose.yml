@@ -49,7 +49,7 @@ services:
       - packages:/packages
     ports:
       - "8443:8443"
-      - "443:8444"
+      - "${EM_WEB_PORT:-443}:8444"
     stop_grace_period: 30s
     restart: unless-stopped
 

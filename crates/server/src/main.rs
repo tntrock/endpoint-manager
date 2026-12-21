@@ -6,6 +6,7 @@ use endpoint_server::{config::Config, tokens};
 const USAGE: &str = "usage:
   endpoint-server serve
   endpoint-server ca-init <dir> <server-dns-name>...
+  endpoint-server server-cert-renew <dir> [server-dns-name...]   (keeps the current names if none given)
   endpoint-server token-create <name> <max_uses> [group_name] [valid_days]
   endpoint-server admin-create <username>   (password from stdin)
   endpoint-server admin-reset-mfa <username>   (clears two-step verification)
@@ -66,6 +67,19 @@ async fn main() -> anyhow::Result<()> {
             println!(
                 "CA 已建立於 {}。請將 root.key 移到離線儲存媒體後從伺服器刪除。",
                 args[1]
+            );
+            Ok(())
+        }
+        Some("server-cert-renew") if args.len() >= 2 => {
+            let until = endpoint_server::ca::renew_server_cert(
+                Path::new(&args[1]),
+                args[2..].to_vec(),
+                time::OffsetDateTime::now_utc(),
+            )?;
+            println!(
+                "已更新 {}/server.pem，有效至 {}。重新啟動伺服器後生效；舊檔保留為 *.old。",
+                args[1],
+                until.date()
             );
             Ok(())
         }
