@@ -46,17 +46,16 @@ fn fmt(v: f64) -> String {
     s.strip_suffix(".0").map(str::to_string).unwrap_or(s)
 }
 
-/// `start..=end` 期間的折線圖；每條線是 (class, [(日期, 值)])，沒有資料的日子不補值。
+/// 折線圖的共同部分：x 是 0..=1 的位置，`y_label` 決定刻度文字。
 /// 任何一條線少於 2 個點時回 None
-pub fn line_chart(
-    start: Date,
-    end: Date,
-    lines: &[(&'static str, Vec<(Date, i64)>)],
+fn plot(
+    lines: Vec<(&'static str, Vec<(f64, i64)>)>,
+    x_labels: Vec<(f64, String)>,
+    y_label: fn(i64) -> String,
 ) -> Option<LineChart> {
     if lines.is_empty() || lines.iter().any(|(_, pts)| pts.len() < 2) {
         return None;
     }
-    let span = (end - start).whole_days().max(1) as f64;
     let max = lines
         .iter()
         .flat_map(|(_, pts)| pts.iter().map(|p| p.1))
@@ -64,12 +63,12 @@ pub fn line_chart(
         .unwrap_or(0);
     let step = nice_step(max);
     let top = (step * 4) as f64;
-    let x = |d: Date| LEFT + (d - start).whole_days() as f64 / span * (RIGHT - LEFT);
+    let x = |p: f64| LEFT + p * (RIGHT - LEFT);
     let y = |v: i64| BOTTOM - v.max(0) as f64 / top * (BOTTOM - TOP);
     let series = lines
-        .iter()
+        .into_iter()
         .map(|(class, pts)| {
-            let coords: Vec<(f64, f64)> = pts.iter().map(|(d, v)| (x(*d), y(*v))).collect();
+            let coords: Vec<(f64, f64)> = pts.iter().map(|(p, v)| (x(*p), y(*v))).collect();
             Series {
                 class,
                 points: coords
@@ -81,23 +80,80 @@ pub fn line_chart(
             }
         })
         .collect();
-    let y_ticks = (0..=4)
-        .map(|i| (y(step * i), (step * i).to_string()))
-        .collect();
-    // 最多 5 個日期標籤，平均分布，頭尾一定有
+    Some(LineChart {
+        series,
+        y_ticks: (0..=4).map(|i| (y(step * i), y_label(step * i))).collect(),
+        x_labels: x_labels.into_iter().map(|(p, l)| (x(p), l)).collect(),
+    })
+}
+
+/// `start..=end` 期間的折線圖；每條線是 (class, [(日期, 值)])，沒有資料的日子不補值。
+/// 任何一條線少於 2 個點時回 None
+pub fn line_chart(
+    start: Date,
+    end: Date,
+    lines: &[(&'static str, Vec<(Date, i64)>)],
+) -> Option<LineChart> {
     let days = (end - start).whole_days();
+    let span = days.max(1) as f64;
+    let pos = |d: Date| (d - start).whole_days() as f64 / span;
+    // 最多 5 個日期標籤，平均分布，頭尾一定有
     let n = days.clamp(1, 4);
     let x_labels = (0..=n)
         .map(|i| {
             let d = start + time::Duration::days(days * i / n);
-            (x(d), format!("{}/{}", u8::from(d.month()), d.day()))
+            (pos(d), format!("{}/{}", u8::from(d.month()), d.day()))
         })
         .collect();
-    Some(LineChart {
-        series,
-        y_ticks,
-        x_labels,
-    })
+    let lines = lines
+        .iter()
+        .map(|(c, pts)| (*c, pts.iter().map(|(d, v)| (pos(*d), *v)).collect()))
+        .collect();
+    plot(lines, x_labels, |v| v.to_string())
+}
+
+/// 速率的刻度文字：1500000 → 1.5M
+fn si(v: i64) -> String {
+    for (unit, suffix) in [(1_000_000_000, "G"), (1_000_000, "M"), (1_000, "k")] {
+        if v >= unit {
+            return format!("{}{suffix}", fmt(v as f64 / unit as f64));
+        }
+    }
+    v.to_string()
+}
+
+/// 速率折線圖（bps）；每條線是 (class, [(Unix 秒, 值)])，各條線的時間相同。
+/// `hours`：標籤寫時刻，否則寫日期
+pub fn rate_chart(
+    lines: &[(&'static str, Vec<(i64, i64)>)],
+    offset: time::UtcOffset,
+    hours: bool,
+) -> Option<LineChart> {
+    let pts = &lines.first()?.1;
+    let (start, end) = (pts.first()?.0, pts.last()?.0);
+    let span = (end - start).max(1) as f64;
+    let pos = |t: i64| (t - start) as f64 / span;
+    let last = pts.len() - 1;
+    let n = last.clamp(1, 4);
+    let x_labels = (0..=n)
+        .filter_map(|i| {
+            let t = pts[last * i / n].0;
+            let d = time::OffsetDateTime::from_unix_timestamp(t)
+                .ok()?
+                .to_offset(offset);
+            let label = if hours {
+                format!("{:02}:{:02}", d.hour(), d.minute())
+            } else {
+                format!("{}/{}", u8::from(d.month()), d.day())
+            };
+            Some((pos(t), label))
+        })
+        .collect();
+    let lines = lines
+        .iter()
+        .map(|(c, pts)| (*c, pts.iter().map(|(t, v)| (pos(*t), *v)).collect()))
+        .collect();
+    plot(lines, x_labels, si)
 }
 
 /// 迷你折線（viewBox 0 0 96 32）；少於 2 個點時回 None
@@ -157,6 +213,20 @@ pub fn stack(parts: &[i64]) -> Vec<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rate_chart_labels() {
+        let pts: Vec<(i64, i64)> = (0..24).map(|h| (h * 3600, h * 100_000)).collect();
+        let off = time::UtcOffset::from_hms(8, 0, 0).unwrap();
+        let c = rate_chart(&[("a", pts.clone()), ("b", pts.clone())], off, true).unwrap();
+        assert_eq!(c.x_labels[0].1, "08:00");
+        assert_eq!(c.x_labels.last().unwrap(), &(RIGHT, "07:00".to_string()));
+        assert_eq!(c.y_ticks[1].1, "1M");
+        let days = rate_chart(&[("a", pts)], off, false).unwrap();
+        assert_eq!(days.x_labels[0].1, "1/1");
+        assert!(rate_chart(&[("a", vec![(0, 1)])], off, true).is_none());
+        assert_eq!((si(1500), si(20)), ("1.5k".into(), "20".into()));
+    }
     use time::macros::date;
 
     #[test]

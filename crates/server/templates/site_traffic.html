@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block content %}
+<div class="page-head">
+  <div><div class="crumb"><a href="/sites">據點與快取</a> ／ 流量</div><h1>{{ name }}{% call m::help_btn("traffic", "據點流量") %}{% endcall %}</h1>
+    <div class="sub">端點管理在這個據點與總部之間用掉的流量</div></div>
+  <div class="actions"><nav class="seg" aria-label="期間">{% for r in ranges %}{% if r.on %}<strong aria-current="true">{{ r.label }}</strong>{% else %}<a href="/sites/{{ id }}/traffic?hours={{ r.hours }}">{{ r.label }}</a>{% endif %}{% endfor %}</nav>
+    {% if mapped %}<a class="btn" href="/sites/{{ id }}/edit">編輯據點</a>{% endif %}</div>
+</div>
+{% if !mapped %}<div class="notice">這些流量來自不在任何據點網段內的端點。補上據點的網段後，新的流量會歸到正確的據點。</div>{% endif %}
+{% if kinds.is_empty() %}{% call m::empty("這段期間沒有流量", "伺服器每 5 分鐘記錄一次") %}{% endcall %}{% else %}
+<table id="traffic-summary">
+  <tr><th></th><th class="num">合計</th><th class="num">尖峰（最忙的 5 分鐘）</th><th class="num">尖峰所在的小時</th></tr>
+  <tr><td>上行（據點 → 總部）</td><td class="num">{{ total_in }}</td><td class="num">{{ peak_in }}</td><td class="num">{{ peak_in_at }}</td></tr>
+  <tr><td>下行（總部 → 據點）</td><td class="num">{{ total_out }}</td><td class="num">{{ peak_out }}</td><td class="num">{{ peak_out_at }}</td></tr>
+</table>
+<h2>平均速率</h2>
+{% if let Some(c) = chart %}
+<svg class="chart" viewBox="0 0 640 210" role="img" aria-label="上行與下行的平均速率">
+  <g class="grid">{% for t in c.y_ticks %}<line x1="44" y1="{{ t.0 }}" x2="630" y2="{{ t.0 }}"></line>{% endfor %}</g>
+  <g class="axis">
+    {% for t in c.y_ticks %}<text x="40" y="{{ t.0 + 4.0 }}" text-anchor="end">{{ t.1 }}</text>{% endfor %}
+    {% for l in c.x_labels %}<text x="{{ l.0 }}" y="194" text-anchor="{% if loop.first %}start{% else if loop.last %}end{% else %}middle{% endif %}">{{ l.1 }}</text>{% endfor %}
+  </g>
+  {% for sr in c.series %}<polyline class="{{ sr.class }}" points="{{ sr.points }}"></polyline><circle class="{{ sr.class }} end" cx="{{ sr.last.0 }}" cy="{{ sr.last.1 }}" r="4"></circle>{% endfor %}
+</svg>
+<div class="legend"><span><i class="line-a"></i>上行</span><span><i class="line-b"></i>下行</span><span class="muted">單位 bps</span></div>
+{% else %}<p class="muted">資料累積後會顯示折線圖。</p>{% endif %}
+<h2>流量花在哪裡</h2>
+<table id="traffic-kinds">
+  <tr><th>類別</th><th class="num">請求數</th><th class="num">上行</th><th class="num">下行</th><th class="num">佔比</th></tr>
+  {% for k in kinds %}<tr><td>{{ k.label }}</td><td class="num">{{ k.requests }}</td><td class="num">{{ k.bytes_in }}</td><td class="num">{{ k.bytes_out }}</td><td class="num">{{ k.pct }}</td></tr>{% endfor %}
+</table>
+{% if mapped %}
+<h2>分點中繼評估</h2>
+<p id="relay-advice">{{ advice }}</p>
+<p class="muted">平均每台每天的回報流量：{{ per_device }}。評估看最近 7 天，不含套件下載。</p>
+{% if cache_hint %}<div class="notice">這個據點的流量主要是端點直接向總部下載套件。在據點放一台<a href="/caches">快取</a>就能減少，分點中繼幫不上忙。</div>{% endif %}
+{% endif %}
+{% endif %}
+{% call m::help_box("traffic", "據點流量") %}
+<ul>
+<li><b>連線成本</b>是 TLS 握手、加密與 HTTP 標頭。Agent 每次報到都重新連線，所以平常會佔大部分。</li>
+<li>數字不含 TCP/IP 標頭與重傳，實際佔用的線路頻寬會再高一些。</li>
+<li>端點向據點快取下載走區域網路，不算在內；快取向總部下載算在內。</li>
+<li>依端點回報的 IP 對應據點。修改網段後，端點下次報到才會改變，過去的紀錄不重算。</li>
+<li>保存 90 天。</li>
+</ul>
+{% endcall %}
+{% endblock %}

@@ -184,6 +184,8 @@ async fn rule_filters_issues_and_expiry(pool: PgPool) {
             fallback_to_central: true,
             bandwidth_limit_mbps: None,
             disk_limit_gb: 10,
+            link_up_mbps: None,
+            link_down_mbps: None,
         },
         "admin",
     )

@@ -42,9 +42,9 @@ impl BranchSet {
     }
 
     /// 解析失敗的 IP 略過
-    pub fn source_for(&self, ips: &[String]) -> Option<PackageSource> {
+    pub fn site_of(&self, ips: &[String]) -> Option<&SiteEntry> {
         let ips: Vec<IpAddr> = ips.iter().filter_map(|s| s.trim().parse().ok()).collect();
-        self.site_for(&ips)?.source.clone()
+        self.site_for(&ips)
     }
 }
 
@@ -170,11 +170,15 @@ mod tests {
             site(1, &["10.1.0.0/16"], false),
             site(2, &["10.2.0.0/16"], true),
         ]);
-        assert!(b.source_for(&["10.1.0.5".into()]).is_none(), "據點沒有快取");
+        assert!(
+            b.site_of(&["10.1.0.5".into()]).unwrap().source.is_none(),
+            "據點沒有快取"
+        );
         let s = b
-            .source_for(&["garbage".into(), "10.2.0.5".into()])
+            .site_of(&["garbage".into(), "10.2.0.5".into()])
+            .and_then(|s| s.source.clone())
             .unwrap();
         assert_eq!((s.cache_id, s.url.as_str()), (20, "https://cache2:8443"));
-        assert!(b.source_for(&[]).is_none());
+        assert!(b.site_of(&[]).is_none());
     }
 }

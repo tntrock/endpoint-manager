@@ -1608,6 +1608,8 @@ mod deploy {
                 fallback_to_central: false,
                 bandwidth_limit_mbps: None,
                 disk_limit_gb: 100,
+                link_up_mbps: None,
+                link_down_mbps: None,
             },
             "admin",
         )
@@ -1723,6 +1725,8 @@ mod deploy {
                 fallback_to_central: false,
                 bandwidth_limit_mbps: None,
                 disk_limit_gb: 100,
+                link_up_mbps: None,
+                link_down_mbps: None,
             },
             "admin",
         )
@@ -1808,6 +1812,8 @@ mod deploy {
                 fallback_to_central: true,
                 bandwidth_limit_mbps: None,
                 disk_limit_gb: 100,
+                link_up_mbps: None,
+                link_down_mbps: None,
             },
             "admin",
         )

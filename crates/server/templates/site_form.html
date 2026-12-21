@@ -13,6 +13,10 @@
     <label class="field">快取向中央下載的頻寬上限（Mbps）<input name="bandwidth" value="{{ f.bandwidth }}" inputmode="numeric" size="6"><span class="help">空白＝不限</span></label>{% call m::help_btn("site-bandwidth", "頻寬與磁碟上限") %}{% endcall %}
     <label class="field">快取磁碟上限（GB）<input name="disk_gb" value="{{ f.disk_gb }}" inputmode="numeric" size="6" required></label>
   </div>
+  <div class="row">
+    <label class="field">線路頻寬：上行（Mbps）<input name="link_up" value="{{ f.link_up }}" inputmode="numeric" size="6"><span class="help">據點 → 總部，選填</span></label>
+    <label class="field">線路頻寬：下行（Mbps）<input name="link_down" value="{{ f.link_down }}" inputmode="numeric" size="6"><span class="help">總部 → 據點，選填</span></label>{% call m::help_btn("site-link", "線路頻寬") %}{% endcall %}
+  </div>
   <button class="btn primary">{% if id.is_some() %}儲存{% else %}建立{% endif %}</button>
 </form>
 {% call m::help_box("site-fallback", "快取無法使用時") %}
@@ -21,6 +25,9 @@
 <li><b>不勾選</b>：端點等快取恢復後再下載，適合 WAN 頻寬很小的據點。</li>
 </ul>
 <p>快取忙碌（回 503）時一律稍後再試，不會改向中央。</p>
+{% endcall %}
+{% call m::help_box("site-link", "線路頻寬") %}
+<p>據點對總部的網路線路速度，只用來在流量頁計算使用率與評估分點中繼，<b>不會限制任何流量</b>。要限制快取的下載速度，請用「頻寬上限」。</p>
 {% endcall %}
 {% call m::help_box("site-bandwidth", "頻寬與磁碟上限") %}
 <p>頻寬上限只限制快取向中央的<b>預先下載</b>；端點臨時需要、快取還沒有的套件不受限制。</p>

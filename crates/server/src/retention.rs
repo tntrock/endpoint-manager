@@ -140,6 +140,13 @@ const DELETE_EVENTS: &str = "DELETE FROM device_events WHERE ctid IN ( \
      SELECT ctid FROM device_events WHERE received_at < now() - make_interval(days => $1) \
      LIMIT $2)";
 
+/// 據點流量保留天數（固定）
+pub const TRAFFIC_DAYS: i32 = 90;
+const DELETE_TRAFFIC: &str = "DELETE FROM site_traffic WHERE ctid IN ( \
+     SELECT ctid FROM site_traffic WHERE hour < now() - make_interval(days => $1) LIMIT $2)";
+const DELETE_LINK: &str = "DELETE FROM site_link WHERE ctid IN ( \
+     SELECT ctid FROM site_link WHERE hour < now() - make_interval(days => $1) LIMIT $2)";
+
 const DELETE_PERIODS: &str = "DELETE FROM device_dual_homed_periods WHERE id IN ( \
      SELECT id FROM device_dual_homed_periods \
      WHERE ended_at < now() - make_interval(days => $1) ORDER BY id LIMIT $2)";
@@ -199,6 +206,9 @@ async fn purge_with(pool: &PgPool, pause: Duration) -> Result<Purged, sqlx::Erro
         + delete_batches(pool, DELETE_ARP, SIGHTING_DAYS, pause).await?
         + delete_batches(pool, DELETE_LOCATIONS, PERIOD_DAYS, pause).await?
         + delete_batches(pool, DELETE_FINDINGS, PERIOD_DAYS, pause).await?;
+    // 每小時都會有過期的，只是統計數字：不列入稽核記錄
+    delete_batches(pool, DELETE_TRAFFIC, TRAFFIC_DAYS, pause).await?;
+    delete_batches(pool, DELETE_LINK, TRAFFIC_DAYS, pause).await?;
     if p != Purged::default() {
         let mut c = pool.acquire().await?;
         audit::record(

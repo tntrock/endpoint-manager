@@ -80,6 +80,8 @@ pub async fn site(e: &Env, cidr: &str) -> i64 {
             fallback_to_central: true,
             bandwidth_limit_mbps: None,
             disk_limit_gb: 100,
+            link_up_mbps: None,
+            link_down_mbps: None,
         },
         "admin",
     )

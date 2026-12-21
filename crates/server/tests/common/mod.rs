@@ -91,11 +91,12 @@ impl TestServer {
         let cfg = tls::server_config(dir.path()).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(tls::serve_mtls(
+        tokio::spawn(tls::serve_counted(
             listener,
             cfg,
             agent_router(state.clone()),
             limits,
+            Some(state.traffic.clone()),
         ));
         let web_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let web_addr = web_listener.local_addr().unwrap();
