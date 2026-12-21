@@ -37,11 +37,13 @@ pub struct SiteRow {
     pub bandwidth: String,
     pub disk_gb: i32,
     pub devices: i64,
-    /// 最近 7 天（上行／下行）；沒有流量時是空字串
-    pub traffic: String,
-    pub peak: String,
+    /// 最近 7 天（上行, 下行）
+    pub traffic: Option<(String, String)>,
+    pub peak: Option<(String, String)>,
     /// 失敗的請求比例與標籤（class, 文字）
     pub quality: Option<(String, &'static str, &'static str)>,
+    /// 有自訂的間隔或逾時
+    pub custom: bool,
 }
 
 #[derive(Template)]
@@ -95,6 +97,7 @@ type Row = (
     i64,
     Option<i32>,
     Option<i32>,
+    bool,
 );
 
 pub async fn list(
@@ -110,7 +113,8 @@ pub async fn list(
          SELECT s.id, s.name, s.cidrs::text[], s.fallback_to_central, s.bandwidth_limit_mbps, \
                 s.disk_limit_gb, c.name, c.status, \
                 (SELECT count(*) FROM d WHERE d.ip <<= ANY(s.cidrs)), \
-                s.link_up_mbps, s.link_down_mbps \
+                s.link_up_mbps, s.link_down_mbps, \
+                EXISTS (SELECT 1 FROM site_overrides o WHERE o.site_id = s.id) \
          FROM sites s LEFT JOIN caches c ON c.site_id = s.id \
          ORDER BY lower(s.name), s.id",
     )
@@ -125,41 +129,36 @@ pub async fn list(
     let rows = rows
         .into_iter()
         .map(
-            |(id, name, cidrs, fallback, bw, disk_gb, cache, status, devices, up, down)| SiteRow {
-                id,
-                name,
-                cidrs,
-                cache: match (cache, status) {
-                    (Some(c), Some(st)) => format!("{c}（{}）", cache_status_label(&st)),
-                    _ => "—".into(),
-                },
-                fallback,
-                bandwidth: bw
-                    .map(|b| format!("{b} Mbps"))
-                    .unwrap_or_else(|| "不限".into()),
-                disk_gb,
-                devices,
-                traffic: traffic
-                    .get(&id)
-                    .map(|t| format!("{}／{}", human_size(t.bytes_in), human_size(t.bytes_out)))
-                    .unwrap_or_default(),
-                peak: traffic
-                    .get(&id)
-                    .map(|t| {
-                        format!(
-                            "{}／{}",
-                            peak_text(t.peak_in, up),
-                            peak_text(t.peak_out, down)
-                        )
-                    })
-                    .unwrap_or_default(),
-                quality: traffic
-                    .get(&id)
-                    .and_then(|t| trouble_pct(t.failed, t.ok))
-                    .map(|p| {
-                        let (class, label) = trouble_tag(p);
-                        (format!("{p:.1}%"), class, label)
-                    }),
+            |(id, name, cidrs, fallback, bw, disk_gb, cache, status, devices, up, down, custom)| {
+                SiteRow {
+                    id,
+                    custom,
+                    name,
+                    cidrs,
+                    cache: match (cache, status) {
+                        (Some(c), Some(st)) => format!("{c}（{}）", cache_status_label(&st)),
+                        _ => "—".into(),
+                    },
+                    fallback,
+                    bandwidth: bw
+                        .map(|b| format!("{b} Mbps"))
+                        .unwrap_or_else(|| "不限".into()),
+                    disk_gb,
+                    devices,
+                    traffic: traffic
+                        .get(&id)
+                        .map(|t| (human_size(t.bytes_in), human_size(t.bytes_out))),
+                    peak: traffic
+                        .get(&id)
+                        .map(|t| (peak_text(t.peak_in, up), peak_text(t.peak_out, down))),
+                    quality: traffic
+                        .get(&id)
+                        .and_then(|t| trouble_pct(t.failed, t.ok))
+                        .map(|p| {
+                            let (class, label) = trouble_tag(p);
+                            (format!("{p:.1}%"), class, label)
+                        }),
+                }
             },
         )
         .collect();

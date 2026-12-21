@@ -5,7 +5,7 @@
   <div><div class="crumb"><a href="/sites">據點與快取</a> ／ 流量</div><h1>{{ name }}{% call m::help_btn("traffic", "據點流量") %}{% endcall %}</h1>
     <div class="sub">端點管理在這個據點與總部之間用掉的流量</div></div>
   <div class="actions"><nav class="seg" aria-label="期間">{% for r in ranges %}{% if r.on %}<strong aria-current="true">{{ r.label }}</strong>{% else %}<a href="/sites/{{ id }}/traffic?hours={{ r.hours }}">{{ r.label }}</a>{% endif %}{% endfor %}</nav>
-    {% if mapped %}<a class="btn" href="/sites/{{ id }}/edit">編輯據點</a>{% endif %}</div>
+    {% if mapped %}<a class="btn" href="/sites/{{ id }}/intervals">間隔與逾時</a><a class="btn" href="/sites/{{ id }}/edit">編輯據點</a>{% endif %}</div>
 </div>
 {% if !mapped %}<div class="notice">這些流量來自不在任何據點網段內的端點。補上據點的網段後，新的流量會歸到正確的據點。</div>{% endif %}
 {% if kinds.is_empty() %}{% call m::empty("這段期間沒有流量", "伺服器每 5 分鐘記錄一次") %}{% endcall %}{% else %}
@@ -38,7 +38,7 @@
   <tr><td><span class="num">{{ q.pct }}</span> <span class="tag {{ q.tag.0 }}">{{ q.tag.1 }}</span></td><td class="num">{{ q.r.connect_failed }}</td><td class="num">{{ q.r.timed_out }}</td><td class="num">{{ q.r.interrupted }}</td><td class="num">{{ q.r.server_busy }}</td><td class="num">{{ q.r.offline }}</td><td class="num">{{ q.slowest }}</td></tr>
 </table>
 <p class="muted">{{ q.trouble_pct }} 的回報遇到過問題（比例低代表只有少數電腦有狀況，比例高代表整條線路有狀況）。{{ q.coverage }} 的報到附有品質資料。</p>
-{% if q.slow %}<div class="notice">最慢的請求花了 {{ q.slowest }}，接近 Agent 60 秒的逾時，較大的盤點資料可能傳不上來。</div>{% endif %}
+{% if q.slow %}<div class="notice">最慢的請求花了 {{ q.slowest }}，接近 Agent 預設 60 秒的逾時，較大的盤點資料可能傳不上來。{% if mapped %}可以在<a href="/sites/{{ id }}/intervals">間隔與逾時</a>放寬。{% endif %}</div>{% endif %}
 {% else %}<p class="muted">Agent 0.16.0 以上才會回報連線品質。</p>{% endif %}
 {% if mapped %}
 <h2>分點中繼評估</h2>

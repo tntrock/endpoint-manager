@@ -45,7 +45,7 @@ qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 ring = "0.17"
 
 [dev-dependencies]
-reqwest = { workspace = true, features = ["cookies", "form"] }
+reqwest = { workspace = true, features = ["cookies", "form", "stream"] }
 tempfile.workspace = true
 rcgen.workspace = true
 rustls.workspace = true

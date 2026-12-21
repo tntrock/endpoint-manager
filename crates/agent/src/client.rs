@@ -18,7 +18,8 @@ use tokio::io::AsyncWriteExt;
 
 use crate::link::{LinkCounters, Outcome};
 
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+pub const REQUEST_TIMEOUT: Duration =
+    Duration::from_secs(protocol::MIN_REQUEST_TIMEOUT_SECS as u64);
 /// 建立連線的上限：封包被丟棄時不必等到整個請求逾時（中央與快取都套用）
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 下載套件時兩次收到資料之間最長可以閒置多久（大檔案在慢速線路上總時間可以很長）
@@ -110,6 +111,8 @@ pub struct Connection {
     pub identity_pem: Option<String>,
     /// 連線品質計數；連到分點快取時沒有（只統計到中央的線路）
     pub link: Option<Arc<LinkCounters>>,
+    /// 一般請求的逾時：預設 [`REQUEST_TIMEOUT`]，據點可以放寬
+    pub timeout: Duration,
 }
 
 /// 不印出私鑰
@@ -124,7 +127,12 @@ impl std::fmt::Debug for Connection {
 
 impl Connection {
     pub fn client(&self) -> anyhow::Result<ServerClient> {
-        let mut c = ServerClient::new(&self.url, &self.root_pem, self.identity_pem.clone())?;
+        let mut c = ServerClient::with_timeout(
+            &self.url,
+            &self.root_pem,
+            self.identity_pem.clone(),
+            self.timeout,
+        )?;
         c.link = self.link.clone();
         Ok(c)
     }
@@ -171,6 +179,17 @@ impl Reply {
     }
 }
 
+/// 伺服器指定的逾時；沒有就用預設，超出範圍夾限
+pub fn request_timeout(secs: Option<u32>) -> Duration {
+    secs.map_or(REQUEST_TIMEOUT, |s| {
+        let s = s.clamp(
+            protocol::MIN_REQUEST_TIMEOUT_SECS,
+            protocol::MAX_REQUEST_TIMEOUT_SECS,
+        );
+        Duration::from_secs(s.into())
+    })
+}
+
 fn answered(status: StatusCode, took: Option<Duration>) -> Outcome {
     if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
         Outcome::Busy
@@ -181,10 +200,19 @@ fn answered(status: StatusCode, took: Option<Duration>) -> Outcome {
 
 impl ServerClient {
     pub fn new(base: &str, root_pem: &str, identity_pem: Option<String>) -> anyhow::Result<Self> {
+        Self::with_timeout(base, root_pem, identity_pem, REQUEST_TIMEOUT)
+    }
+
+    fn with_timeout(
+        base: &str,
+        root_pem: &str,
+        identity_pem: Option<String>,
+        timeout: Duration,
+    ) -> anyhow::Result<Self> {
         let mut b = reqwest::Client::builder()
             .tls_certs_only([reqwest::Certificate::from_pem(root_pem.as_bytes())?])
             .http1_only()
-            .timeout(REQUEST_TIMEOUT)
+            .timeout(timeout)
             .connect_timeout(CONNECT_TIMEOUT)
             .user_agent(concat!("endpoint-agent/", env!("CARGO_PKG_VERSION")));
         if let Some(pem) = identity_pem {
@@ -418,6 +446,13 @@ impl ServerClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_timeout_is_clamped() {
+        let secs = |v| request_timeout(v).as_secs();
+        assert_eq!((secs(None), secs(Some(180))), (60, 180));
+        assert_eq!((secs(Some(0)), secs(Some(u32::MAX))), (60, 600));
+    }
 
     /// 只有「內容本身有問題」的 4xx 才記為被拒（同一份內容不再重送）；
     /// 其他 4xx（404、409、403…）多半是伺服器暫時狀態或版本差異，之後再試。

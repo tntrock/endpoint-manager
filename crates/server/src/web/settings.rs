@@ -33,6 +33,8 @@ struct SettingsPage {
     error: Option<String>,
     saved: bool,
     certs: Vec<CertRow>,
+    /// 有自訂間隔的據點
+    sites: Vec<(i64, String)>,
 }
 
 struct CertRow {
@@ -49,7 +51,7 @@ pub struct PageQuery {
 }
 
 /// 報到以秒填，收集以分鐘填（收集下限 5 分鐘、上限 7 天，用秒不好填）
-fn unit_secs(i: usize) -> u32 {
+pub fn unit_secs(i: usize) -> u32 {
     if i == 0 { 1 } else { 60 }
 }
 
@@ -150,12 +152,19 @@ async fn build(
         days: c.days_left(now),
         soon: c.expires_soon(now),
     });
+    let sites = sqlx::query_as(
+        "SELECT id, name FROM sites s \
+         WHERE EXISTS (SELECT 1 FROM site_overrides o WHERE o.site_id = s.id) ORDER BY lower(name)",
+    )
+    .fetch_all(&st.pool)
+    .await?;
     Ok(SettingsPage {
         nav: Nav::new(s, "settings"),
         fields: fields(values, n),
         error,
         saved,
         certs: certs.collect(),
+        sites,
     })
 }
 

@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head"><div><div class="crumb"><a href="/sites">據點與快取</a> ／ 間隔</div><h1>{{ name }}的間隔與逾時</h1>
+  <div class="sub">空白的項目沿用「報到與收集」的全域設定；各 Agent 下一次報到後生效</div></div>
+  <div class="actions"><a class="btn" href="/sites/{{ id }}/traffic">流量</a></div></div>
+{% if let Some(e) = error %}<div class="notice error" role="alert">{{ e }}</div>{% endif %}
+<form class="card" method="post" action="/sites/{{ id }}/intervals" aria-label="據點的間隔與逾時">
+  <input type="hidden" name="csrf" value="{{ nav.csrf }}">
+  <table>
+    <tr><th>項目</th><th>這個據點</th><th>全域設定</th></tr>
+    {% for f in fields %}<tr>
+      <td><label for="f-{{ f.key }}">{{ f.label }}</label></td>
+      <td><input id="f-{{ f.key }}" class="num" type="number" name="{{ f.key }}" value="{{ f.value }}" min="{{ f.min }}" max="{{ f.max }}" placeholder="沿用"> {{ f.unit }}</td>
+      <td class="muted">{{ f.global }}</td>
+    </tr>{% endfor %}
+    <tr>
+      <td><label for="f-timeout">請求逾時</label></td>
+      <td><input id="f-timeout" class="num" type="number" name="request_timeout_secs" value="{{ timeout }}" min="60" max="600" placeholder="60"> 秒</td>
+      <td class="muted">固定 60 秒</td>
+    </tr>
+  </table>
+  <div class="actions"><button class="btn primary">儲存</button></div>
+  <p class="muted">報到間隔越長，流量越少，但遠端指令與派送也越慢開始；超過 3 個間隔沒報到才算離線。</p>
+  <p class="muted">請求逾時是 Agent 等一次請求完成的時間。線路很慢、較大的盤點資料傳不上來時再放寬。需要 Agent 0.16.0 以上，舊版維持 60 秒。</p>
+</form>
+{% endblock %}

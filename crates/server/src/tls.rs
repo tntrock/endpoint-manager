@@ -31,12 +31,12 @@ pub struct ConnLimits {
     /// 等待 HTTP 標頭的最長時間（防 slowloris）
     pub header_read: Duration,
     /// 單一連線的最長存活時間，到期後不再接受新的請求，Agent 重新連線即可。
-    /// 正在傳送的回應（下載套件）不會被切斷，只要持續有進度（見 `min_sent`）
+    /// 正在傳送的回應（下載套件）不會被切斷，只要持續有進度（見 `min_progress`）
     pub max_lifetime: Duration,
     /// 超過 `max_lifetime` 後，每隔多久檢查一次傳送進度
     pub progress_check: Duration,
     /// 兩次檢查之間至少要送出的位元組數，不足就斷線（卡住的下載會佔住下載名額）
-    pub min_sent: u64,
+    pub min_progress: u64,
     /// 同時連線數上限；滿了就暫停 accept（背壓）
     pub max_conns: usize,
 }
@@ -48,7 +48,7 @@ impl Default for ConnLimits {
             header_read: Duration::from_secs(10),
             max_lifetime: Duration::from_secs(120),
             progress_check: Duration::from_secs(60),
-            min_sent: 60 * 1024,
+            min_progress: 60 * 1024,
             max_conns: 10_000,
         }
     }
@@ -144,6 +144,7 @@ pub async fn serve_counted(
                 .map(|c| PeerCert {
                     fingerprint: crate::ca::fingerprint(c),
                 });
+            let authed = peer.is_some();
             let conn_traffic = traffic.map(|t| {
                 let fp = peer.as_ref().map(|p| p.fingerprint.clone());
                 ConnTraffic::new(t, count.clone(), fp, remote.ip())
@@ -170,18 +171,20 @@ pub async fn serve_counted(
             {
                 return;
             }
-            // 處理中的請求做完就關閉。只看送出的量：慢慢送請求內容的連線不算有進度
+            // 處理中的請求做完就關閉。帶憑證的連線收到的也算進度（慢速據點上傳）；
+            // 其他只看送出的量，慢慢送請求內容的連線（slowloris）才會被切斷
             conn.as_mut().graceful_shutdown();
-            let mut sent = count.sent();
+            let progress = || count.sent() + if authed { count.received() } else { 0 };
+            let mut last = progress();
             while tokio::time::timeout(limits.progress_check, conn.as_mut())
                 .await
                 .is_err()
             {
-                let now = count.sent();
-                if now - sent < limits.min_sent {
+                let now = progress();
+                if now - last < limits.min_progress {
                     return;
                 }
-                sent = now;
+                last = now;
             }
         });
     }

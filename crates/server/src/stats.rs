@@ -31,16 +31,11 @@ impl Counts {
     }
 }
 
-/// 範圍內的即時數字。`online_after`：最後回報晚於此時間算在線
-pub async fn live(
-    pool: &PgPool,
-    all: bool,
-    groups: &[i64],
-    online_after: time::OffsetDateTime,
-) -> Result<Counts, sqlx::Error> {
+/// 範圍內的即時數字
+pub async fn live(pool: &PgPool, all: bool, groups: &[i64]) -> Result<Counts, sqlx::Error> {
     let sql = format!(
         "SELECT count(*) AS managed, \
-                count(*) FILTER (WHERE d.last_seen_at > $3) AS seen, \
+                count(*) FILTER (WHERE device_online(d.last_seen_at, d.checkin_secs)) AS seen, \
                 count(*) FILTER (WHERE NOT {VIOLATING}) AS compliant, \
                 count(*) FILTER (WHERE {HIGH_RISK}) AS high_risk \
          FROM devices d WHERE {MANAGED} AND ($1::bool OR d.group_id = ANY($2::bigint[]))"
@@ -48,7 +43,6 @@ pub async fn live(
     sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(all)
         .bind(groups)
-        .bind(online_after)
         .fetch_one(pool)
         .await
 }

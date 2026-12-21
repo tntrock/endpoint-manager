@@ -4,7 +4,6 @@ use askama::Template;
 use axum::extract::{Form, Path, Query, RawForm, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
-use time::Duration;
 use uuid::Uuid;
 
 use super::auth::{AdminSession, Nav, Session, check_csrf};
@@ -12,17 +11,11 @@ use super::login::CsrfForm;
 use super::sort::{self, Column, Sort};
 use super::{enc, escape_like, fmt_time, forbidden, not_found, render};
 use crate::AppState;
-use crate::db::load_settings;
 use crate::error::AppError;
 
 pub const PAGE_SIZE: i64 = 50;
 /// 頁碼上限：避免 page * PAGE_SIZE 溢位
 pub const MAX_PAGE: i64 = 100_000;
-
-pub async fn online_cutoff(st: &AppState) -> Result<time::OffsetDateTime, sqlx::Error> {
-    let s = load_settings(&st.pool).await?;
-    Ok(time::OffsetDateTime::now_utc() - Duration::seconds(3 * i64::from(s.checkin_interval_secs)))
-}
 
 /// 作業系統篩選值：只接受 windows、linux，其他（含空白）一律當成全部
 pub fn os_filter(os: &str) -> &'static str {
@@ -301,6 +294,7 @@ type ListRow = (
     Option<String>,
     Option<String>,
     String,
+    bool,
 );
 
 fn page_url(q: &ListQuery, sort: &str, page: i64) -> String {
@@ -345,7 +339,6 @@ async fn list_page(
     q: ListQuery,
     notice: Option<String>,
 ) -> Result<Response, AppError> {
-    let cutoff = online_cutoff(st).await?;
     let page = q.page.clamp(0, MAX_PAGE);
     let group_filter: Option<i64> = q.group.parse().ok();
     let sort = Sort::parse(&q.sort, &LIST_COLS, ("hostname", false));
@@ -354,7 +347,8 @@ async fn list_page(
         "SELECT d.id, d.hostname, g.name, coalesce(d.domain, ''), coalesce(d.os_caption, ''), \
                 coalesce(d.logged_on_user, ''), coalesce(d.last_ip, ''), d.last_seen_at, d.status, \
                 d.os_family, d.runs_in, d.runs_in_detail, \
-                coalesce((SELECT string_agg(host(x), ', ') FROM unnest(d.ips) x), '') \
+                coalesce((SELECT string_agg(host(x), ', ') FROM unnest(d.ips) x), ''), \
+                device_online(d.last_seen_at, d.checkin_secs) \
          FROM devices d LEFT JOIN device_groups g ON g.id = d.group_id \
          WHERE ($1::bool OR d.group_id = ANY($2::bigint[])) \
            AND ($12 = '' OR d.os_family = $12) \
@@ -416,9 +410,9 @@ async fn list_page(
                 runs_in,
                 runs_in_detail,
                 all_ips,
+                online,
             )| {
-                let (badge, badge_label) =
-                    status_label(&status, last_seen.is_some_and(|t| t > cutoff));
+                let (badge, badge_label) = status_label(&status, online);
                 DeviceRow {
                     id,
                     hostname,
@@ -772,8 +766,19 @@ pub async fn detail(
     .bind(id)
     .fetch_optional(&st.pool)
     .await?;
-    let cutoff = online_cutoff(&st).await?;
-    let (badge, badge_label) = status_label(&status, last_seen.is_some_and(|t| t > cutoff));
+    let (keys, runs_in, runs_in_detail, online): (
+        Vec<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+    ) = sqlx::query_as(
+        "SELECT signing_keys, runs_in, runs_in_detail, \
+                    device_online(last_seen_at, checkin_secs) FROM devices WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&st.pool)
+    .await?;
+    let (badge, badge_label) = status_label(&status, online);
     let errors: std::collections::BTreeMap<String, String> =
         serde_json::from_str(&errors).unwrap_or_default();
     let o = |v: Option<String>| v.unwrap_or_default();
@@ -786,11 +791,6 @@ pub async fn detail(
         None => Default::default(),
     };
     let (site, cache) = super::sites::site_of(&st, ip.as_deref()).await?;
-    let (keys, runs_in, runs_in_detail): (Vec<String>, Option<String>, Option<String>) =
-        sqlx::query_as("SELECT signing_keys, runs_in, runs_in_detail FROM devices WHERE id = $1")
-            .bind(id)
-            .fetch_one(&st.pool)
-            .await?;
     let current_group = group_id
         .map(|g| g.to_string())
         .unwrap_or_else(|| "none".into());
@@ -810,7 +810,7 @@ pub async fn detail(
             containers,
             status: &status,
             last_seen,
-            online: last_seen.is_some_and(|t| t > cutoff),
+            online,
             boot: boot.clone(),
             agent: agent.clone(),
             errors: &errors,

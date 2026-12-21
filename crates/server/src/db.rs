@@ -48,6 +48,30 @@ pub const INTERVALS: [(&str, &str, u32, u32); 7] = [
 
 impl Settings {
     /// 依 [`INTERVALS`] 的順序
+    pub fn from_values(v: [u32; 7]) -> Self {
+        let [
+            checkin,
+            software,
+            patches,
+            services,
+            hardware,
+            security,
+            registry,
+        ] = v;
+        Settings {
+            checkin_interval_secs: checkin,
+            intervals: CollectionIntervals {
+                software_secs: software,
+                patches_secs: patches,
+                services_secs: services,
+                hardware_secs: hardware,
+                security_secs: security,
+                registry_secs: registry,
+            },
+        }
+    }
+
+    /// 依 [`INTERVALS`] 的順序
     pub fn values(&self) -> [u32; 7] {
         let i = &self.intervals;
         [
@@ -62,18 +86,23 @@ impl Settings {
     }
 }
 
-/// 檢查一組間隔（依 [`INTERVALS`] 的順序）；超出範圍時回給使用者看的訊息
-pub fn validate_intervals(values: &[u32; 7]) -> Result<(), String> {
-    for ((_, label, _, min), v) in INTERVALS.iter().zip(values) {
-        if !(*min..=MAX_INTERVAL_SECS).contains(v) {
-            return Err(format!(
-                "{label}的間隔必須介於 {} 到 {}",
-                crate::network::duration_label(time::Duration::seconds((*min).into())),
-                crate::network::duration_label(time::Duration::seconds(MAX_INTERVAL_SECS.into())),
-            ));
-        }
+/// 檢查 [`INTERVALS`] 第 `i` 項的間隔；超出範圍時回給使用者看的訊息
+pub fn validate_interval(i: usize, secs: u32) -> Result<(), String> {
+    let (_, label, _, min) = INTERVALS[i];
+    if (min..=MAX_INTERVAL_SECS).contains(&secs) {
+        return Ok(());
     }
-    Ok(())
+    let show = |s: u32| crate::network::duration_label(time::Duration::seconds(s.into()));
+    Err(format!(
+        "{label}的間隔必須介於 {} 到 {}",
+        show(min),
+        show(MAX_INTERVAL_SECS),
+    ))
+}
+
+/// 檢查一組間隔（依 [`INTERVALS`] 的順序）
+pub fn validate_intervals(values: &[u32; 7]) -> Result<(), String> {
+    (0..values.len()).try_for_each(|i| validate_interval(i, values[i]))
 }
 
 /// 平台管理員修改報到與收集間隔，寫稽核記錄（含舊值）。各 Agent 下一次報到後生效
@@ -149,17 +178,9 @@ pub async fn load_settings<'e>(pool: impl sqlx::PgExecutor<'e>) -> Result<Settin
             None => default,
         }
     };
-    Ok(Settings {
-        checkin_interval_secs: get("checkin_interval_secs", 60, MIN_INTERVAL_SECS),
-        intervals: CollectionIntervals {
-            software_secs: get("software_interval_secs", 3600, MIN_COLLECT_SECS),
-            patches_secs: get("patches_interval_secs", 3600, MIN_COLLECT_SECS),
-            services_secs: get("services_interval_secs", 3600, MIN_COLLECT_SECS),
-            hardware_secs: get("hardware_interval_secs", 86400, MIN_COLLECT_SECS),
-            security_secs: get("security_interval_secs", 3600, MIN_COLLECT_SECS),
-            registry_secs: get("registry_interval_secs", 3600, MIN_COLLECT_SECS),
-        },
-    })
+    Ok(Settings::from_values(
+        INTERVALS.map(|(key, _, default, min)| get(key, default, min)),
+    ))
 }
 
 #[cfg(test)]

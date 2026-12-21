@@ -7,6 +7,7 @@ use std::net::IpAddr;
 use protocol::branch::PackageSource;
 use sqlx::PgPool;
 
+use super::overrides::{self, Overrides};
 use super::sites::{cidr_contains, parse_cidr};
 use crate::gencache::{GenerationCache, Snapshot};
 
@@ -16,6 +17,7 @@ pub struct SiteEntry {
     pub cidrs: Vec<(IpAddr, u8)>,
     /// 據點有使用中的快取時才有值
     pub source: Option<PackageSource>,
+    pub overrides: Overrides,
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +68,7 @@ async fn load(pool: &PgPool) -> Result<BranchSet, sqlx::Error> {
     )
     .fetch_all(&mut *tx)
     .await?;
+    let mut overrides = overrides::load_all(&mut tx).await?;
     tx.commit().await?;
     let sites = rows
         .into_iter()
@@ -78,6 +81,7 @@ async fn load(pool: &PgPool) -> Result<BranchSet, sqlx::Error> {
                 url,
                 fallback_to_central: fallback,
             }),
+            overrides: overrides.remove(&site_id).unwrap_or_default(),
         })
         .collect();
     Ok(BranchSet { generation, sites })
@@ -117,6 +121,7 @@ mod tests {
                 url: format!("https://cache{id}:8443"),
                 fallback_to_central: true,
             }),
+            overrides: Overrides::default(),
         }
     }
 

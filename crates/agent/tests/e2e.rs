@@ -201,6 +201,7 @@ async fn link_quality_is_classified() {
         root_pem: std::fs::read_to_string(pki.path().join("root.pem")).unwrap(),
         identity_pem: None,
         link: Some(link.clone()),
+        timeout: endpoint_agent::client::REQUEST_TIMEOUT,
     };
     let renew = |c: endpoint_agent::client::Connection| async move {
         let r = protocol::RenewRequest { csr_pem: csr() };
@@ -1099,6 +1100,7 @@ mod deploy {
                 root_pem: e.root_pem(),
                 identity_pem: a.state().identity_pem(),
                 link: None,
+                timeout: endpoint_agent::client::REQUEST_TIMEOUT,
             },
             package_source: None,
         }

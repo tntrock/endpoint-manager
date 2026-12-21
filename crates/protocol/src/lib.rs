@@ -402,7 +402,15 @@ pub struct CheckinResponse {
     /// 伺服器有 `POST /v1/events`：Agent 有新事件就立即送出，不等報到（竄改偵測規格 §3）
     #[serde(default)]
     pub supports_event_push: bool,
+    /// 一般請求的逾時（據點覆寫）；沒有就用 Agent 的預設。Agent 夾在
+    /// [`MIN_REQUEST_TIMEOUT_SECS`]–[`MAX_REQUEST_TIMEOUT_SECS`]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_timeout_secs: Option<u32>,
 }
+
+/// Agent 一般請求逾時的範圍；下限也是預設值
+pub const MIN_REQUEST_TIMEOUT_SECS: u32 = 60;
+pub const MAX_REQUEST_TIMEOUT_SECS: u32 = 600;
 
 /// `POST /v1/events`：立即上傳本機事件，內容與報到裡的事件欄位相同
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
