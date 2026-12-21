@@ -17,4 +17,10 @@
   <div class="actions"><button class="btn primary">儲存</button></div>
   <p class="muted">報到最短 30 秒，收集最短 5 分鐘，最長都是 7 天。收集到的內容沒有變就不會上傳，所以縮短收集間隔主要增加的是端點的負擔。網卡的即時變化由 Agent 在本機監看並暫存，不需要為了抓短暫狀況而縮短間隔。</p>
 </form>
+{% if !certs.is_empty() %}<section id="certs"><h2>伺服器的憑證</h2>
+<table>
+  <tr><th>憑證</th><th>有效至</th><th class="num">剩餘天數</th></tr>
+  {% for c in certs %}<tr><td>{{ c.label }}</td><td class="num">{{ c.until }}</td><td class="num">{{ c.days }}{% if c.soon %} <span class="tag bad">即將到期</span>{% endif %}</td></tr>{% endfor %}
+</table>
+<p class="muted">伺服器憑證過期後，所有 Agent 會同時連不上。用 <code>endpoint-server server-cert-renew</code> 更新，重新啟動伺服器後生效，Agent 不用處理。</p></section>{% endif %}
 {% endblock %}

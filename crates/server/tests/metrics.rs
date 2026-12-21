@@ -144,3 +144,41 @@ async fn retention_settings_on_audit_page(pool: PgPool) {
         .unwrap();
     assert_eq!(r.status(), 403);
 }
+
+/// 伺服器憑證快到期：總覽、設定頁與指標都看得到
+#[sqlx::test(migrations = false)]
+async fn expiring_server_certificate_is_visible(pool: PgPool) {
+    let s = TestServer::start(pool).await;
+    let admin = s.admin_client().await;
+    assert!(!s.page(&admin, "/").await.1.contains("伺服器憑證即將到期"));
+    let (_, html) = s.page(&admin, "/settings").await;
+    assert!(html.contains(r#"id="certs""#) && !html.contains("即將到期</span>"));
+
+    // 同一個資料庫與登入，另開一個憑證剩 30 天的網頁
+    let mut certs = s.state.certs.to_vec();
+    certs[0].not_after = time::OffsetDateTime::now_utc() + time::Duration::hours(30 * 24 + 1);
+    let expiry = certs[0].not_after.unix_timestamp();
+    let app = endpoint_server::web::web_router(s.state.clone().with_certs(certs));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("https://localhost:{}", l.local_addr().unwrap().port());
+    let tls = endpoint_server::tls::web_server_config(s.dir.path()).unwrap();
+    tokio::spawn(endpoint_server::tls::serve_mtls(
+        l,
+        tls,
+        app,
+        Default::default(),
+    ));
+    let get = async |path: &str| {
+        let rb = admin
+            .get(format!("{base}{path}"))
+            .bearer_auth(METRICS_TOKEN);
+        rb.send().await.unwrap().text().await.unwrap()
+    };
+    assert!(get("/").await.contains("伺服器憑證即將到期"));
+    assert!(get("/settings").await.contains("即將到期</span>"));
+    let body = get("/metrics").await;
+    has(
+        &body,
+        &format!("em_certificate_expiry_timestamp_seconds{{cert=\"server\"}} {expiry}"),
+    );
+}

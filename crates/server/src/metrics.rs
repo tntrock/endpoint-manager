@@ -418,6 +418,14 @@ pub async fn handler(State(st): State<AppState>, headers: HeaderMap) -> Response
     }
     st.metrics
         .render_process(&mut out, st.heartbeat.len(), &st.pool);
+    labeled_gauge(
+        &mut out,
+        "em_certificate_expiry_timestamp_seconds",
+        "Unix time when the server's own certificates expire",
+        st.certs
+            .iter()
+            .map(|c| (vec![("cert", c.name)], c.not_after.unix_timestamp())),
+    );
     (
         [(
             header::CONTENT_TYPE,

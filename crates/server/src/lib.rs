@@ -79,6 +79,8 @@ pub struct AppState {
     pub agent_public_url: String,
     /// 伺服器憑證的名稱（下載安裝檔時檢查網址）
     pub server_names: Arc<Vec<String>>,
+    /// 伺服器自己的憑證到期日（啟動時讀取）
+    pub certs: Arc<Vec<ca::CertExpiry>>,
     /// 合規規則快取
     pub rules: Arc<compliance::RuleCache>,
     /// 通知用的機密與網址
@@ -125,6 +127,7 @@ impl AppState {
             agent_rpm: None,
             agent_public_url: String::new(),
             server_names: Arc::new(vec![]),
+            certs: Arc::default(),
             rules: Arc::new(compliance::RuleCache::default()),
             notify: Arc::new(notify::NotifySecrets::default()),
             deploy: Arc::new(deploy::assign::DeployCache::default()),
@@ -136,6 +139,11 @@ impl AppState {
             oidc: None,
             secrets: None,
         }
+    }
+
+    pub fn with_certs(mut self, certs: Vec<ca::CertExpiry>) -> Self {
+        self.certs = Arc::new(certs);
+        self
     }
 
     pub fn with_secrets(mut self, secrets: Option<secret::SecretBox>) -> Self {
@@ -256,6 +264,7 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
         cfg.agent_public_url.clone()
     };
     let state = AppState::new(pool.clone(), ca::Ca::load(&cfg.ca_dir)?)
+        .with_certs(ca::expiries(&cfg.ca_dir)?)
         .with_display_offset(cfg.display_utc_offset)
         .with_enroll_limit(cfg.enroll_per_ip_per_minute)
         .with_installer(cfg.agent_msi.clone(), public_url, server_names)
@@ -300,10 +309,18 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
         }
     });
     let part_pool = pool.clone();
+    let certs = state.certs.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(24 * 3600));
         loop {
             tick.tick().await;
+            let now = time::OffsetDateTime::now_utc();
+            for c in certs
+                .iter()
+                .filter(|c| c.days_left(now) < ca::EXPIRY_WARN_DAYS)
+            {
+                tracing::warn!(cert = c.name, not_after = %c.not_after, "certificate expires soon");
+            }
             if let Err(e) =
                 partitions::maintain_partitions(&part_pool, time::OffsetDateTime::now_utc()).await
             {

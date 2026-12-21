@@ -32,6 +32,14 @@ struct SettingsPage {
     fields: Vec<Field>,
     error: Option<String>,
     saved: bool,
+    certs: Vec<CertRow>,
+}
+
+struct CertRow {
+    label: &'static str,
+    until: String,
+    days: i64,
+    soon: bool,
 }
 
 #[derive(Deserialize)]
@@ -135,11 +143,19 @@ async fn build(
     saved: bool,
 ) -> Result<SettingsPage, AppError> {
     let n = devices(st).await?;
+    let now = time::OffsetDateTime::now_utc();
+    let certs = st.certs.iter().map(|c| CertRow {
+        label: c.label,
+        until: super::fmt_time(st, Some(c.not_after)),
+        days: c.days_left(now),
+        soon: c.days_left(now) < crate::ca::EXPIRY_WARN_DAYS,
+    });
     Ok(SettingsPage {
         nav: Nav::new(s, "settings"),
         fields: fields(values, n),
         error,
         saved,
+        certs: certs.collect(),
     })
 }
 

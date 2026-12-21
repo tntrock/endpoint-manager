@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 建置映像 → 建立 CA → 啟動 → 檢查兩個監聽埠 → docker stop 應以 0 結束。
+# 建置映像 → 建立 CA → 啟動 → 檢查兩個監聽埠 → 更新伺服器憑證 → docker stop 應以 0 結束。
 set -euo pipefail
 cd "$(dirname "$0")"
 export EM_DB_PASSWORD=smoke-test-password
@@ -18,6 +18,16 @@ test "$(curl -sk --max-time 5 -o /dev/null -w '%{http_code}' https://localhost/l
 metrics=$(curl -skf --max-time 5 -H "Authorization: Bearer $EM_METRICS_TOKEN" https://localhost/metrics)
 grep -qx "em_metrics_db_up 1" <<<"$metrics"
 test "$(curl -sk --max-time 5 -o /dev/null -w '%{http_code}' https://localhost/metrics)" = 401
+# 更新伺服器憑證：重新啟動後用新憑證，原本的根憑證仍然驗得過
+before=$(sha256sum pki/server.pem)
+docker run --rm -v "$PWD/pki:/pki" endpoint-manager-server server-cert-renew /pki
+test "$before" != "$(sha256sum pki/server.pem)"
+docker compose restart server
+for _ in $(seq 30); do
+  curl -sf --cacert pki/root.pem --max-time 5 https://localhost:8443/healthz && break
+  sleep 2
+done
+curl -sf --cacert pki/root.pem --max-time 5 https://localhost:8443/healthz
 docker compose stop server
 id=$(docker compose ps -aq server)
 test "$(docker inspect -f '{{.State.ExitCode}}' "$id")" = 0

@@ -18,7 +18,7 @@ pub struct TestServer {
     pub pool: PgPool,
     pub state: AppState,
     pub root_pem: String,
-    _dir: tempfile::TempDir,
+    pub dir: tempfile::TempDir,
 }
 
 pub struct TestAgent {
@@ -78,6 +78,7 @@ impl TestServer {
         let rpm_path = dir.path().join("endpoint-agent-0.9.0-1.x86_64.rpm");
         std::fs::write(&rpm_path, b"rpm package").unwrap();
         let state = AppState::new(pool.clone(), ca::Ca::load(dir.path()).unwrap())
+            .with_certs(ca::expiries(dir.path()).unwrap())
             .with_installer(
                 Some(msi_path),
                 "https://localhost:8443".into(),
@@ -113,7 +114,7 @@ impl TestServer {
             pool,
             state,
             root_pem,
-            _dir: dir,
+            dir,
         }
     }
 
