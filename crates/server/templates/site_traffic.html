@@ -31,6 +31,15 @@
   <tr><th>類別</th><th class="num">請求數</th><th class="num">上行</th><th class="num">下行</th><th class="num">佔比</th></tr>
   {% for k in kinds %}<tr><td>{{ k.label }}</td><td class="num">{{ k.requests }}</td><td class="num">{{ k.bytes_in }}</td><td class="num">{{ k.bytes_out }}</td><td class="num">{{ k.pct }}</td></tr>{% endfor %}
 </table>
+<h2>連線品質</h2>
+{% if let Some(q) = quality %}
+<table id="link-quality">
+  <tr><th>失敗的請求</th><th class="num">連不上</th><th class="num">逾時</th><th class="num">中途斷線</th><th class="num">伺服器忙碌</th><th class="num">離線次數</th><th class="num">最慢的請求</th></tr>
+  <tr><td><span class="num">{{ q.pct }}</span> <span class="tag {{ q.tag.0 }}">{{ q.tag.1 }}</span></td><td class="num">{{ q.r.connect_failed }}</td><td class="num">{{ q.r.timed_out }}</td><td class="num">{{ q.r.interrupted }}</td><td class="num">{{ q.r.server_busy }}</td><td class="num">{{ q.r.offline }}</td><td class="num">{{ q.slowest }}</td></tr>
+</table>
+<p class="muted">{{ q.trouble_pct }} 的回報遇到過問題（比例低代表只有少數電腦有狀況，比例高代表整條線路有狀況）。{{ q.coverage }} 的報到附有品質資料。</p>
+{% if q.slow %}<div class="notice">最慢的請求花了 {{ q.slowest }}，接近 Agent 60 秒的逾時，較大的盤點資料可能傳不上來。</div>{% endif %}
+{% else %}<p class="muted">Agent 0.16.0 以上才會回報連線品質。</p>{% endif %}
 {% if mapped %}
 <h2>分點中繼評估</h2>
 <p id="relay-advice">{{ advice }}</p>
@@ -44,6 +53,8 @@
 <li>數字不含 TCP/IP 標頭與重傳，實際佔用的線路頻寬會再高一些。</li>
 <li>端點向據點快取下載走區域網路，不算在內；快取向總部下載算在內。</li>
 <li>依端點回報的 IP 對應據點。修改網段後，端點下次報到才會改變，過去的紀錄不重算。</li>
+<li><b>連線品質</b>由 Agent 記錄，下次報到成功時附上，所以斷線期間的失敗會出現在恢復之後。</li>
+<li><b>離線次數</b>：連續 3 次以上連不上算一次離線（例如筆電帶離公司），不算進失敗的請求。</li>
 <li>保存 90 天。</li>
 </ul>
 {% endcall %}

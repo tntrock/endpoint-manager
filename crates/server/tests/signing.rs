@@ -48,6 +48,7 @@ async fn checkin(s: &TestServer, a: &TestAgent, keys: Vec<String>) -> protocol::
     s.client(Some(a))
         .post(s.url("/v1/checkin"))
         .json(&protocol::CheckinRequest {
+            link: None,
             os_family: None,
             signing_keys: keys,
             journal_id: None,

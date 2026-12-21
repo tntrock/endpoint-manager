@@ -70,6 +70,7 @@ fn client(s: &TestServer, a: Option<&TestAgent>, addr: SocketAddr) -> reqwest::C
 
 fn checkin_body(ip: Option<&str>) -> protocol::CheckinRequest {
     protocol::CheckinRequest {
+        link: None,
         os_family: None,
         signing_keys: vec![],
         journal_id: None,
@@ -284,7 +285,8 @@ async fn seed(pool: &PgPool, site: i64, hours_ago: i32, kind: &str, i: i64, o: i
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO site_link VALUES (date_trunc('hour', now()) - make_interval(hours => $1), \
+        "INSERT INTO site_link (hour, site_id, peak_in, peak_out, peak_report_in, peak_report_out) \
+         VALUES (date_trunc('hour', now()) - make_interval(hours => $1), \
          $2, $3, $4, $3, $4) ON CONFLICT DO NOTHING",
     )
     .bind(hours_ago)
@@ -354,6 +356,55 @@ async fn pages(pool: PgPool) {
     assert_eq!(s.page(&admin, "/sites/999/traffic").await.0, 404);
     let viewer = s.login_as("view", Role::Viewer, &["台北"]).await;
     assert_eq!(s.page(&viewer, &path).await.0, 403);
+}
+
+#[sqlx::test(migrations = false)]
+async fn link_quality_is_stored_and_shown(pool: PgPool) {
+    let s = TestServer::start(pool).await;
+    let a = agent(&s).await;
+    let tp = site(&s, "台北", "10.1.0.0/16").await;
+    let report = |link| protocol::CheckinRequest {
+        link: Some(link),
+        ..checkin_body(Some("10.1.0.5"))
+    };
+    let good = protocol::LinkStats {
+        ok: 90,
+        slowest_ms: 31_000,
+        ..Default::default()
+    };
+    // 超過上限的數字被夾限，不會毀掉整個據點
+    let broken = protocol::LinkStats {
+        timed_out: 4,
+        interrupted: 6,
+        offline: 1,
+        server_busy: u32::MAX,
+        slowest_ms: 5,
+        ..Default::default()
+    };
+    for l in [good, broken] {
+        let c = client(&s, Some(&a), s.addr);
+        let r = c.post(s.url("/v1/checkin")).json(&report(l));
+        assert_eq!(send(r).await.0, 200);
+    }
+    stored(&s, 3).await;
+    let row: (i64, i64, i64, i64, i64, i64, i32) = sqlx::query_as(
+        "SELECT sum(reports)::bigint, sum(reports_trouble)::bigint, sum(ok)::bigint, \
+                sum(timed_out + interrupted)::bigint, sum(offline)::bigint, \
+                sum(server_busy)::bigint, max(slowest_ms) FROM site_link WHERE site_id = $1",
+    )
+    .bind(tp)
+    .fetch_one(&s.pool)
+    .await
+    .unwrap();
+    assert_eq!(row, (2, 1, 90, 10, 1, 10_000, 31_000));
+
+    let admin = s.admin_client().await;
+    let (_, html) = s.page(&admin, &format!("/sites/{tp}/traffic")).await;
+    assert!(html.contains(r#"id="link-quality""#));
+    assert!(html.contains("10.0%") && html.contains("31.0 秒"), "{html}");
+    assert!(html.contains("50.0% 的回報遇到過問題"));
+    let (_, list) = s.page(&admin, "/sites").await;
+    assert!(list.contains(r#"<span class="tag bad">差</span>"#));
 }
 
 #[sqlx::test(migrations = false)]

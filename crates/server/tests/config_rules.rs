@@ -55,6 +55,7 @@ async fn checkin(s: &TestServer, a: &TestAgent) -> protocol::CheckinResponse {
     s.client(Some(a))
         .post(s.url("/v1/checkin"))
         .json(&protocol::CheckinRequest {
+            link: None,
             os_family: None,
             signing_keys: vec![],
             journal_id: None,
@@ -286,6 +287,7 @@ async fn filtered_upload_is_requested_again(pool: PgPool) {
         .client(Some(&a))
         .post(s.url("/v1/checkin"))
         .json(&protocol::CheckinRequest {
+            link: None,
             os_family: None,
             signing_keys: vec![],
             journal_id: None,

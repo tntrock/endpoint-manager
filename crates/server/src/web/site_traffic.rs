@@ -113,6 +113,74 @@ impl Advice {
     }
 }
 
+/// 請求失敗的比例達到多少（%）標示「注意」與「差」
+const TROUBLE_WARN: f64 = 1.0;
+const TROUBLE_BAD: f64 = 5.0;
+/// 最慢的請求超過這個時間就提示：接近 Agent 的請求逾時
+const SLOW_MS: i32 = 30_000;
+
+/// 失敗的請求比例（%）；沒有資料時回 None
+pub fn trouble_pct(failed: i64, ok: i64) -> Option<f64> {
+    let total = failed + ok;
+    (total > 0).then(|| failed as f64 / total as f64 * 100.0)
+}
+
+/// (標籤的 class, 文字)
+pub fn trouble_tag(pct: f64) -> (&'static str, &'static str) {
+    if pct >= TROUBLE_BAD {
+        ("bad", "差")
+    } else if pct >= TROUBLE_WARN {
+        ("warn", "注意")
+    } else {
+        ("ok", "正常")
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct QualityRow {
+    reports: i64,
+    reports_trouble: i64,
+    ok: i64,
+    connect_failed: i64,
+    timed_out: i64,
+    interrupted: i64,
+    server_busy: i64,
+    offline: i64,
+    slowest_ms: i32,
+}
+
+struct QualityView {
+    r: QualityRow,
+    pct: String,
+    tag: (&'static str, &'static str),
+    /// 有問題的回報佔全部回報
+    trouble_pct: String,
+    slowest: String,
+    slow: bool,
+    /// 有附上品質資料的報到佔全部報到（舊版 Agent 不會附）
+    coverage: String,
+}
+
+impl QualityView {
+    fn new(r: QualityRow, checkins: i64) -> Option<Self> {
+        if r.reports == 0 {
+            return None;
+        }
+        let pct = trouble_pct(r.connect_failed + r.timed_out + r.interrupted, r.ok).unwrap_or(0.0);
+        let of = |n: i64, d: i64| format!("{:.1}%", n as f64 / d.max(1) as f64 * 100.0);
+        Some(Self {
+            pct: format!("{pct:.1}%"),
+            tag: trouble_tag(pct),
+            trouble_pct: of(r.reports_trouble, r.reports),
+            slowest: format!("{:.1} 秒", f64::from(r.slowest_ms) / 1000.0),
+            slow: r.slowest_ms > SLOW_MS,
+            // 報到與品質可能分在相鄰的兩個小時，比例不超過 100%
+            coverage: of(r.reports, checkins.max(r.reports)),
+            r,
+        })
+    }
+}
+
 struct HourRow {
     hour: OffsetDateTime,
     bytes_in: i64,
@@ -183,6 +251,7 @@ struct TrafficPage {
     per_device: String,
     kinds: Vec<KindRow>,
     chart: Option<LineChart>,
+    quality: Option<QualityView>,
     advice: String,
     cache_hint: bool,
 }
@@ -263,9 +332,28 @@ pub async fn page(
     .await
     .map_err(db_error)?;
 
+    let quality: QualityRow = sqlx::query_as(
+        "SELECT COALESCE(sum(reports), 0)::bigint AS reports, \
+                COALESCE(sum(reports_trouble), 0)::bigint AS reports_trouble, \
+                COALESCE(sum(ok), 0)::bigint AS ok, \
+                COALESCE(sum(connect_failed), 0)::bigint AS connect_failed, \
+                COALESCE(sum(timed_out), 0)::bigint AS timed_out, \
+                COALESCE(sum(interrupted), 0)::bigint AS interrupted, \
+                COALESCE(sum(server_busy), 0)::bigint AS server_busy, \
+                COALESCE(sum(offline), 0)::bigint AS offline, \
+                COALESCE(max(slowest_ms), 0) AS slowest_ms \
+         FROM site_link WHERE site_id = $1 AND hour > $2",
+    )
+    .bind(id)
+    .bind(start)
+    .fetch_one(&st.pool)
+    .await
+    .map_err(db_error)?;
+
     let total_in: i64 = by_kind.iter().map(|r| r.2).sum();
     let total_out: i64 = by_kind.iter().map(|r| r.3).sum();
     let get = |k: Kind| by_kind.iter().find(|r| r.0 == k.as_str());
+    let checkins = get(Kind::Checkin).map_or(0, |r| r.1);
     let bytes = |k: Kind| get(k).map_or(0, |r| r.2 + r.3);
     let report: i64 = Kind::ALL
         .into_iter()
@@ -344,6 +432,7 @@ pub async fn page(
         },
         kinds,
         chart,
+        quality: QualityView::new(quality, checkins),
         advice: relay_advice(report_in, report_out, up, down, days).text(),
         cache_hint: id != UNMAPPED && !has_cache && bytes(Kind::Package) > report,
     }))
@@ -370,6 +459,14 @@ mod tests {
         assert!(matches!(a(0.0, 21.0), Advice::WorthEvaluating(_)));
         assert_eq!(relay_advice(1, 1, Some(10), None, 30), Advice::NoLink);
         assert_eq!(relay_advice(1, 1, Some(10), Some(10), 6), Advice::TooEarly);
+    }
+
+    #[test]
+    fn trouble_levels() {
+        assert_eq!(trouble_pct(0, 0), None);
+        assert_eq!(trouble_tag(trouble_pct(1, 199).unwrap()).0, "ok");
+        assert_eq!(trouble_tag(trouble_pct(1, 99).unwrap()).0, "warn");
+        assert_eq!(trouble_tag(trouble_pct(5, 95).unwrap()).0, "bad");
     }
 
     #[test]

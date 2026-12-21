@@ -38,6 +38,7 @@ async fn upload(s: &TestServer, a: &TestAgent, containers: Vec<ContainerItem>) {
         .client(Some(a))
         .post(s.url("/v1/checkin"))
         .json(&CheckinRequest {
+            link: None,
             os_family: Some(OsFamily::Linux),
             signing_keys: vec![],
             journal_id: None,

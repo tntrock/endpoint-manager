@@ -191,6 +191,29 @@ pub struct CheckinRequest {
     /// 只在伺服器表明支援（[`CheckinResponse::supports_events`]）後才送
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<AgentEvent>,
+    /// 上次成功報到以來的連線品質（據點流量規格 §5）。舊版 Agent 沒有，舊版伺服器會忽略
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<LinkStats>,
+}
+
+/// 上次成功報到以來，向中央送出的請求結果
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LinkStats {
+    /// 有收到回應（包含 4xx：線路是通的）
+    pub ok: u32,
+    /// 連不上（DNS、TCP、TLS），不含判定為離線的
+    pub connect_failed: u32,
+    /// 連上了，但在時限內沒完成
+    pub timed_out: u32,
+    /// 傳到一半斷線
+    pub interrupted: u32,
+    /// 伺服器回 429 或 5xx：伺服器忙碌，不是線路問題
+    pub server_busy: u32,
+    /// 連續多次連不上，判定為離線的次數
+    pub offline: u32,
+    /// 最慢的一次成功請求（毫秒），不含套件下載
+    pub slowest_ms: u32,
 }
 
 /// 每次報到最多送幾筆事件
@@ -1370,6 +1393,7 @@ mod tests {
 
     fn checkin(os_family: Option<OsFamily>) -> CheckinRequest {
         CheckinRequest {
+            link: None,
             schema_version: SCHEMA_VERSION,
             agent_version: "1".into(),
             boot_time: OffsetDateTime::UNIX_EPOCH,

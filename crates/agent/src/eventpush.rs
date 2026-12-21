@@ -10,7 +10,7 @@ use std::time::Duration;
 use protocol::{EventsAck, EventsUpload, MAX_EVENTS_PER_CHECKIN};
 use tokio::sync::{Notify, watch};
 
-use crate::client::{ClientError, ServerClient};
+use crate::client::{ClientError, Connection};
 use crate::journal::Journal;
 
 /// 等一下再送：同時發生的事件（例如一次拔掉兩張網卡）合成一批
@@ -21,14 +21,7 @@ pub const RETRY_MIN: Duration = Duration::from_secs(5);
 pub const RETRY_MAX: Duration = Duration::from_secs(300);
 
 /// 送到哪裡：伺服器在報到回應宣告支援後才有值
-#[derive(Clone, Debug, PartialEq)]
-pub struct Target {
-    pub url: String,
-    pub root_pem: String,
-    pub identity_pem: Option<String>,
-}
-
-pub type SharedTarget = Arc<Mutex<Option<Target>>>;
+pub type SharedTarget = Arc<Mutex<Option<Connection>>>;
 
 /// 一次送出的結果
 #[derive(Debug, PartialEq)]
@@ -141,7 +134,7 @@ pub async fn run(
         let t = target.lock().unwrap_or_else(|p| p.into_inner()).clone();
         async move {
             let t = t?;
-            let client = match ServerClient::new(&t.url, &t.root_pem, t.identity_pem) {
+            let client = match t.client() {
                 Ok(c) => c,
                 Err(e) => {
                     tracing::warn!(error = %e, "cannot build client for event push");

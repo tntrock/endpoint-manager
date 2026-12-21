@@ -12,7 +12,7 @@ use super::auth::{AdminSession, Nav, Session, check_csrf, platform};
 use super::devices::db_error;
 use super::login::CsrfForm;
 use super::packages::human_size;
-use super::site_traffic::peak_text;
+use super::site_traffic::{peak_text, trouble_pct, trouble_tag};
 use super::{not_found, render};
 use crate::AppState;
 use crate::branch::sites::{self, SiteInput};
@@ -40,6 +40,8 @@ pub struct SiteRow {
     /// 最近 7 天（上行／下行）；沒有流量時是空字串
     pub traffic: String,
     pub peak: String,
+    /// 失敗的請求比例與標籤（class, 文字）
+    pub quality: Option<(String, &'static str, &'static str)>,
 }
 
 #[derive(Template)]
@@ -51,22 +53,34 @@ struct SitesPage {
     unmapped: String,
 }
 
-/// 最近 7 天：據點 → (上行, 下行, 尖峰上行, 尖峰下行)
-async fn recent_traffic(st: &AppState) -> Result<HashMap<i64, (i64, i64, i64, i64)>, sqlx::Error> {
-    let rows: Vec<(i64, i64, i64, i64, i64)> = sqlx::query_as(
-        "SELECT t.site_id, t.i, t.o, COALESCE(l.i, 0), COALESCE(l.o, 0) FROM \
+/// 據點最近 7 天的流量與連線品質
+#[derive(sqlx::FromRow)]
+struct Recent {
+    site_id: i64,
+    bytes_in: i64,
+    bytes_out: i64,
+    peak_in: i64,
+    peak_out: i64,
+    failed: i64,
+    ok: i64,
+}
+
+async fn recent_traffic(st: &AppState) -> Result<HashMap<i64, Recent>, sqlx::Error> {
+    let rows: Vec<Recent> = sqlx::query_as(
+        "SELECT t.site_id, t.i AS bytes_in, t.o AS bytes_out, \
+                COALESCE(l.i, 0) AS peak_in, COALESCE(l.o, 0) AS peak_out, \
+                COALESCE(l.failed, 0) AS failed, COALESCE(l.ok, 0) AS ok FROM \
            (SELECT site_id, sum(bytes_in)::bigint AS i, sum(bytes_out)::bigint AS o \
             FROM site_traffic WHERE hour > now() - interval '7 days' GROUP BY site_id) t \
-         LEFT JOIN (SELECT site_id, max(peak_in) AS i, max(peak_out) AS o \
+         LEFT JOIN (SELECT site_id, max(peak_in) AS i, max(peak_out) AS o, \
+                   sum(connect_failed + timed_out + interrupted)::bigint AS failed, \
+                   sum(ok)::bigint AS ok \
             FROM site_link WHERE hour > now() - interval '7 days' GROUP BY site_id) l \
            ON l.site_id = t.site_id",
     )
     .fetch_all(&st.pool)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, i, o, pi, po)| (id, (i, o, pi, po)))
-        .collect())
+    Ok(rows.into_iter().map(|r| (r.site_id, r)).collect())
 }
 
 type Row = (
@@ -106,7 +120,7 @@ pub async fn list(
     let traffic = recent_traffic(&st).await.map_err(db_error)?;
     let unmapped = traffic
         .get(&crate::traffic::UNMAPPED)
-        .map(|t| human_size(t.0 + t.1))
+        .map(|t| human_size(t.bytes_in + t.bytes_out))
         .unwrap_or_default();
     let rows = rows
         .into_iter()
@@ -127,12 +141,25 @@ pub async fn list(
                 devices,
                 traffic: traffic
                     .get(&id)
-                    .map(|t| format!("{}／{}", human_size(t.0), human_size(t.1)))
+                    .map(|t| format!("{}／{}", human_size(t.bytes_in), human_size(t.bytes_out)))
                     .unwrap_or_default(),
                 peak: traffic
                     .get(&id)
-                    .map(|t| format!("{}／{}", peak_text(t.2, up), peak_text(t.3, down)))
+                    .map(|t| {
+                        format!(
+                            "{}／{}",
+                            peak_text(t.peak_in, up),
+                            peak_text(t.peak_out, down)
+                        )
+                    })
                     .unwrap_or_default(),
+                quality: traffic
+                    .get(&id)
+                    .and_then(|t| trouble_pct(t.failed, t.ok))
+                    .map(|p| {
+                        let (class, label) = trouble_tag(p);
+                        (format!("{p:.1}%"), class, label)
+                    }),
             },
         )
         .collect();

@@ -1,8 +1,9 @@
-//! 與伺服器通訊：只信任 root.pem、HTTP/1.1、上傳一律 gzip。
+//! 與伺服器通訊：只信任 root.pem、HTTP/1.1、區段上傳一律 gzip。
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -14,6 +15,8 @@ use protocol::{
 use reqwest::{StatusCode, header};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
+
+use crate::link::{LinkCounters, Outcome};
 
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// 建立連線的上限：封包被丟棄時不必等到整個請求逾時（中央與快取都套用）
@@ -58,8 +61,8 @@ impl Drop for Partial {
     }
 }
 
-fn retry_after_of(resp: &reqwest::Response) -> Option<Duration> {
-    resp.headers()
+fn retry_after_of(headers: &header::HeaderMap) -> Option<Duration> {
+    headers
         .get(header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<u64>().ok())
@@ -98,9 +101,82 @@ impl From<reqwest::Error> for ClientError {
     }
 }
 
+/// 連到伺服器需要的一切；報到後交給各個背景工作
+#[derive(Clone)]
+pub struct Connection {
+    pub url: String,
+    pub root_pem: String,
+    /// 憑證鏈加私鑰；還沒註冊時沒有
+    pub identity_pem: Option<String>,
+    /// 連線品質計數；連到分點快取時沒有（只統計到中央的線路）
+    pub link: Option<Arc<LinkCounters>>,
+}
+
+/// 不印出私鑰
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connection")
+            .field("url", &self.url)
+            .field("identity", &self.identity_pem.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Connection {
+    pub fn client(&self) -> anyhow::Result<ServerClient> {
+        let mut c = ServerClient::new(&self.url, &self.root_pem, self.identity_pem.clone())?;
+        c.link = self.link.clone();
+        Ok(c)
+    }
+
+    /// 同一個身分連到據點的分點快取
+    pub fn to_cache(&self, url: &str) -> Connection {
+        Connection {
+            url: url.to_string(),
+            link: None,
+            ..self.clone()
+        }
+    }
+}
+
 pub struct ServerClient {
     http: reqwest::Client,
     base: String,
+    link: Option<Arc<LinkCounters>>,
+}
+
+/// 已讀完的回應
+struct Reply {
+    status: StatusCode,
+    retry_after: Option<Duration>,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn into_error(self) -> ClientError {
+        match self.status {
+            StatusCode::UNAUTHORIZED => ClientError::Unauthorized,
+            s if is_payload_rejection(s.as_u16()) => {
+                ClientError::Rejected(s.as_u16(), String::from_utf8_lossy(&self.body).into_owned())
+            }
+            _ => ClientError::Retry(self.retry_after),
+        }
+    }
+
+    fn json<T: serde::de::DeserializeOwned>(self) -> Result<T, ClientError> {
+        serde_json::from_slice(&self.body).map_err(|e| {
+            tracing::warn!(error = %e, "unexpected response from server");
+            ClientError::Retry(None)
+        })
+    }
+}
+
+fn answered(status: StatusCode, took: Option<Duration>) -> Outcome {
+    if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+        Outcome::Busy
+    } else {
+        Outcome::Answered(took)
+    }
 }
 
 impl ServerClient {
@@ -117,26 +193,46 @@ impl ServerClient {
         Ok(Self {
             http: b.build()?,
             base: base.trim_end_matches('/').to_string(),
+            link: None,
         })
     }
 
-    async fn send(&self, rb: reqwest::RequestBuilder) -> Result<reqwest::Response, ClientError> {
-        let resp = rb.send().await?;
-        let status = resp.status();
-        if status.is_success() {
-            return Ok(resp);
+    fn record(&self, o: Outcome) {
+        if let Some(l) = &self.link {
+            l.record(o);
         }
-        let retry_after = retry_after_of(&resp);
-        Err(match status {
-            StatusCode::UNAUTHORIZED => ClientError::Unauthorized,
-            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
-                ClientError::Retry(retry_after)
+    }
+
+    /// 送出請求並讀完回應，記錄連線品質
+    async fn exchange(&self, rb: reqwest::RequestBuilder) -> Result<Reply, ClientError> {
+        let start = Instant::now();
+        let r = async {
+            let mut resp = rb.send().await?;
+            let mut body = Vec::new();
+            while let Some(c) = resp.chunk().await? {
+                body.extend_from_slice(&c);
             }
-            s if is_payload_rejection(s.as_u16()) => {
-                ClientError::Rejected(s.as_u16(), resp.text().await.unwrap_or_default())
-            }
-            _ => ClientError::Retry(retry_after),
-        })
+            Ok::<_, reqwest::Error>(Reply {
+                status: resp.status(),
+                retry_after: retry_after_of(resp.headers()),
+                body,
+            })
+        }
+        .await;
+        self.record(match &r {
+            Ok(r) => answered(r.status, Some(start.elapsed())),
+            Err(e) => Outcome::of_error(e),
+        });
+        Ok(r?)
+    }
+
+    async fn send(&self, rb: reqwest::RequestBuilder) -> Result<Reply, ClientError> {
+        let r = self.exchange(rb).await?;
+        if r.status.is_success() {
+            Ok(r)
+        } else {
+            Err(r.into_error())
+        }
     }
 
     fn url(&self, path: &str) -> String {
@@ -144,19 +240,15 @@ impl ServerClient {
     }
 
     pub async fn enroll(&self, req: &EnrollRequest) -> Result<EnrollResponse, ClientError> {
-        Ok(self
-            .send(self.http.post(self.url("/v1/enroll")).json(req))
+        self.send(self.http.post(self.url("/v1/enroll")).json(req))
             .await?
             .json()
-            .await?)
     }
 
     pub async fn checkin(&self, req: &CheckinRequest) -> Result<CheckinResponse, ClientError> {
-        Ok(self
-            .send(self.http.post(self.url("/v1/checkin")).json(req))
+        self.send(self.http.post(self.url("/v1/checkin")).json(req))
             .await?
             .json()
-            .await?)
     }
 
     /// 立即上傳事件（伺服器在報到回應宣告 `supports_event_push` 後才用）
@@ -164,19 +256,15 @@ impl ServerClient {
         &self,
         up: &protocol::EventsUpload,
     ) -> Result<protocol::EventsAck, ClientError> {
-        Ok(self
-            .send(self.http.post(self.url("/v1/events")).json(up))
+        self.send(self.http.post(self.url("/v1/events")).json(up))
             .await?
             .json()
-            .await?)
     }
 
     pub async fn renew(&self, req: &RenewRequest) -> Result<RenewResponse, ClientError> {
-        Ok(self
-            .send(self.http.post(self.url("/v1/renew")).json(req))
+        self.send(self.http.post(self.url("/v1/renew")).json(req))
             .await?
             .json()
-            .await?)
     }
 
     /// 下載套件到 dest：邊寫邊算雜湊，大小或 SHA-256 不符時刪檔並回 Mismatch。
@@ -209,21 +297,26 @@ impl ServerClient {
         let mut resp = match tokio::time::timeout(DOWNLOAD_IDLE, send).await {
             Ok(Ok(r)) => r,
             Ok(Err(e)) => {
+                self.record(Outcome::of_error(&e));
                 tracing::warn!(error = ?e, "package download failed");
                 return Err(DownloadError::Unreachable);
             }
             Err(_) => {
+                self.record(Outcome::TimedOut);
                 tracing::warn!("package download: no response");
                 return Err(DownloadError::Unreachable);
             }
         };
+        if resp.status() != StatusCode::OK {
+            self.record(answered(resp.status(), None));
+        }
         match resp.status() {
             StatusCode::OK => {}
             StatusCode::NOT_FOUND => return Err(DownloadError::NotFound),
             StatusCode::UNAUTHORIZED => return Err(DownloadError::Unauthorized),
             StatusCode::FORBIDDEN => return Err(DownloadError::Forbidden),
             StatusCode::SERVICE_UNAVAILABLE | StatusCode::TOO_MANY_REQUESTS => {
-                return Err(DownloadError::Retry(retry_after_of(&resp)));
+                return Err(DownloadError::Retry(retry_after_of(resp.headers())));
             }
             s => {
                 tracing::warn!(status = %s, "package download: unexpected status");
@@ -237,10 +330,12 @@ impl ServerClient {
                 Ok(Ok(Some(c))) => c,
                 Ok(Ok(None)) => break,
                 Ok(Err(e)) => {
+                    self.record(Outcome::of_error(&e));
                     tracing::warn!(error = ?e, "package download interrupted");
                     return Err(DownloadError::Unreachable);
                 }
                 Err(_) => {
+                    self.record(Outcome::TimedOut);
                     tracing::warn!("package download stalled");
                     return Err(DownloadError::Unreachable);
                 }
@@ -254,6 +349,7 @@ impl ServerClient {
                 f.write_all(&chunk).await?;
             }
         }
+        self.record(Outcome::Answered(None));
         if size != pkg.size || !hex::encode(hasher.finalize()).eq_ignore_ascii_case(&pkg.sha256) {
             return Err(DownloadError::Mismatch);
         }
@@ -291,18 +387,14 @@ impl ServerClient {
         path: &str,
         body: &impl serde::Serialize,
     ) -> Result<(), ClientError> {
-        let resp = self.http.post(self.url(path)).json(body).send().await?;
-        let status = resp.status();
-        if status.is_success() || status == StatusCode::NOT_FOUND {
-            return Ok(());
+        let r = self
+            .exchange(self.http.post(self.url(path)).json(body))
+            .await?;
+        if r.status.is_success() || r.status == StatusCode::NOT_FOUND {
+            Ok(())
+        } else {
+            Err(r.into_error())
         }
-        Err(match status {
-            StatusCode::UNAUTHORIZED => ClientError::Unauthorized,
-            s if is_payload_rejection(s.as_u16()) => {
-                ClientError::Rejected(s.as_u16(), resp.text().await.unwrap_or_default())
-            }
-            _ => ClientError::Retry(retry_after_of(&resp)),
-        })
     }
 
     pub async fn upload(&self, up: &InventoryUpload) -> Result<(), ClientError> {

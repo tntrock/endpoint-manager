@@ -128,11 +128,12 @@ pub async fn checkin(
     let updates = st.updates.get_throttled(&st.pool).await?;
     let branch = st.branch.get_throttled(&st.pool).await?;
     let site = branch.site_of(&req.ip_addresses);
-    // 讀不到 IP 的那次報到不改變據點
-    if let Some(Extension(c)) = conn
-        && !req.ip_addresses.is_empty()
-    {
-        c.checked_in(site.map(|s| s.site_id));
+    if let Some(Extension(c)) = conn {
+        c.checked_in(
+            site.map(|s| s.site_id),
+            !req.ip_addresses.is_empty(),
+            req.link.as_ref(),
+        );
     }
     let commands = if status == "active" {
         crate::commands::api::pending_for(&st.pool, device.device_id).await?

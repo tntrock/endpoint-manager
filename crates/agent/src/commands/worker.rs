@@ -12,7 +12,7 @@ use super::logic::{
     INTERRUPTED, Step, order, script_body, script_file_name, step, timeout_output, verify_script,
 };
 use super::state::{CommandsState, Entry};
-use crate::client::{ClientError, ServerClient};
+use crate::client::{ClientError, Connection, ServerClient};
 use crate::deploy::worker::{RunOutput, RunResult};
 
 /// 指令清單沒變時多久再檢查一次（補送還沒送出的結果）
@@ -22,9 +22,7 @@ pub const RECHECK: Duration = Duration::from_secs(5 * 60);
 #[derive(Debug, Clone)]
 pub struct CommandWork {
     pub commands: Vec<Command>,
-    pub server_url: String,
-    pub root_pem: String,
-    pub identity_pem: Option<String>,
+    pub server: Connection,
 }
 
 /// 指令實際作用的對象（Windows 實作在 `windows::commands`；測試用假的）
@@ -147,7 +145,9 @@ impl<H: CommandHost> CommandWorker<H> {
     }
 
     pub async fn pass(&mut self, w: &CommandWork) {
-        let client = ServerClient::new(&w.server_url, &w.root_pem, w.identity_pem.clone())
+        let client = w
+            .server
+            .client()
             .map_err(|e| tracing::warn!(error = %format!("{e:#}"), "commands: no client"))
             .ok();
         for c in order(&w.commands) {

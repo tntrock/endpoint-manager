@@ -360,6 +360,7 @@ async fn package_source(
         .client(Some(a))
         .post(s.url("/v1/checkin"))
         .json(&protocol::CheckinRequest {
+            link: None,
             os_family: None,
             signing_keys: vec![],
             journal_id: None,

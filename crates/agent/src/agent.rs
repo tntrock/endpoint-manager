@@ -14,12 +14,13 @@ use protocol::{
 use tokio::sync::{mpsc, watch};
 
 use crate::backoff::{Backoff, jitter, with_jitter};
-use crate::client::{ClientError, ServerClient};
+use crate::client::{ClientError, Connection, ServerClient};
 use crate::collector::{Collector, Heartbeat};
 use crate::commands::worker::CommandWork;
 use crate::config::AgentConfig;
 use crate::deploy::worker::Work;
 use crate::journal::Journal;
+use crate::link::LinkCounters;
 use crate::sanitize::{clean, sanitize};
 use crate::schedule::{DEFAULT_INTERVALS, Schedule};
 use crate::state::AgentState;
@@ -96,6 +97,8 @@ pub struct Agent<C: Collector> {
     server_sections: Vec<String>,
     /// 本機事件日誌（網卡監看寫入，報到時上傳）
     journal: Arc<Mutex<Journal>>,
+    /// 連線品質計數，所有連到中央的工作共用
+    link: Arc<LinkCounters>,
     /// 伺服器在上一次報到回應中表明接受事件
     server_supports_events: bool,
     /// 立即上傳事件的目標（伺服器支援時才有）
@@ -165,6 +168,7 @@ impl<C: Collector> Agent<C> {
             server_supports_config: false,
             server_sections: vec![],
             journal: Arc::new(Mutex::new(Journal::open(dir))),
+            link: Arc::default(),
             server_supports_events: false,
             push: Default::default(),
             registry_queries: vec![],
@@ -304,6 +308,16 @@ impl<C: Collector> Agent<C> {
         }
     }
 
+    /// 目前的連線資訊（憑證換發後會變）
+    fn connection(&self) -> Connection {
+        Connection {
+            url: self.config.server_url.clone(),
+            root_pem: self.root_pem.clone(),
+            identity_pem: self.state.identity_pem(),
+            link: Some(self.link.clone()),
+        }
+    }
+
     async fn enroll(&mut self) -> anyhow::Result<()> {
         let token = self
             .config
@@ -312,7 +326,7 @@ impl<C: Collector> Agent<C> {
             .context("not enrolled and no enroll token in config.json (reinstall required)")?;
         let id = self.blocking("identity", |c| c.identity()).await?;
         let (csr_pem, key_pem) = new_csr()?;
-        let client = ServerClient::new(&self.config.server_url, &self.root_pem, None)?;
+        let client = self.connection().client()?;
         let resp = client
             .enroll(&EnrollRequest {
                 schema_version: SCHEMA_VERSION,
@@ -424,11 +438,8 @@ impl<C: Collector> Agent<C> {
                 }
             }
         };
-        let client = match ServerClient::new(
-            &self.config.server_url,
-            &self.root_pem,
-            self.state.identity_pem(),
-        ) {
+        let server = self.connection();
+        let client = match server.client() {
             Ok(c) => c,
             Err(e) => {
                 tracing::error!(error = %e, "cannot build client (bad certificate or root.pem?)");
@@ -473,6 +484,7 @@ impl<C: Collector> Agent<C> {
             signing_keys: self.config.signing_keys.clone(),
             journal_id,
             events,
+            link: self.link.snapshot(),
         };
         let resp = match client.checkin(&req).await {
             Ok(r) => r,
@@ -495,16 +507,14 @@ impl<C: Collector> Agent<C> {
                 return self.retry_later();
             }
         };
+        if let Some(sent) = &req.link {
+            self.link.sent(sent);
+        }
         self.backoff.reset();
         self.backing_off = false;
         self.intervals = resp.collection_intervals.clone();
         self.server_supports_events = resp.supports_events;
-        let target =
-            (resp.supports_events && resp.supports_event_push).then(|| crate::eventpush::Target {
-                url: self.config.server_url.clone(),
-                root_pem: self.root_pem.clone(),
-                identity_pem: self.state.identity_pem(),
-            });
+        let target = (resp.supports_events && resp.supports_event_push).then(|| server.clone());
         *self.push.lock().unwrap_or_else(|p| p.into_inner()) = target;
         // 伺服器確認收到才刪除；報到失敗（上面已返回）就留著下次重送
         let more_events = match resp.events_ack {
@@ -522,9 +532,7 @@ impl<C: Collector> Agent<C> {
             // 連線資訊（憑證可能已更新）則每次都更新
             let work = resp.deployments_hash.as_ref().map(|_| Work {
                 assignments: resp.deployments.clone(),
-                server_url: self.config.server_url.clone(),
-                root_pem: self.root_pem.clone(),
-                identity_pem: self.state.identity_pem(),
+                server: server.clone(),
                 package_source: resp.package_source.clone(),
             });
             tx.send_if_modified(|cur| {
@@ -541,9 +549,7 @@ impl<C: Collector> Agent<C> {
             // 只在指令清單（id）改變時喚醒 worker；連線資訊每次都更新
             let work = CommandWork {
                 commands: resp.commands.clone(),
-                server_url: self.config.server_url.clone(),
-                root_pem: self.root_pem.clone(),
-                identity_pem: self.state.identity_pem(),
+                server: server.clone(),
             };
             tx.send_if_modified(|cur| {
                 let ids = |w: &CommandWork| w.commands.iter().map(|c| c.id).collect::<Vec<_>>();
@@ -554,12 +560,7 @@ impl<C: Collector> Agent<C> {
         }
         if let Some(tx) = &self.updates_tx {
             // 只在原則變動（或伺服器支援與否改變）時喚醒 worker，連線資訊則每次都更新
-            let work = update_work(
-                &resp,
-                &self.config.server_url,
-                &self.root_pem,
-                self.state.identity_pem(),
-            );
+            let work = update_work(&resp, &server);
             tx.send_if_modified(|cur| {
                 let changed = cur.as_ref().map(|w| &w.policy) != work.as_ref().map(|w| &w.policy);
                 *cur = work;
@@ -705,17 +706,10 @@ pub async fn run_agent<C: Collector>(
 }
 
 /// 伺服器沒有 update_policy_hash（舊版）：None，worker 完全不動 WU 設定
-pub fn update_work(
-    resp: &CheckinResponse,
-    server_url: &str,
-    root_pem: &str,
-    identity_pem: Option<String>,
-) -> Option<UpdateWork> {
+pub fn update_work(resp: &CheckinResponse, server: &Connection) -> Option<UpdateWork> {
     resp.update_policy_hash.as_ref().map(|_| UpdateWork {
         policy: resp.update_policy.clone(),
-        server_url: server_url.to_string(),
-        root_pem: root_pem.to_string(),
-        identity_pem,
+        server: server.clone(),
     })
 }
 
@@ -731,9 +725,16 @@ mod tests {
                 "services_secs":1},"renew_certificate":false}"#,
         )
         .unwrap();
-        assert!(update_work(&resp, "u", "r", None).is_none(), "舊伺服器");
+        let server = Connection {
+            url: "u".into(),
+            root_pem: "r".into(),
+            identity_pem: Some("SECRET".into()),
+            link: None,
+        };
+        assert!(!format!("{server:?}").contains("SECRET"), "私鑰不能進記錄");
+        assert!(update_work(&resp, &server).is_none(), "舊伺服器");
         resp.update_policy_hash = Some(protocol::update::update_policy_hash(None));
-        let w = update_work(&resp, "u", "r", None).unwrap();
+        let w = update_work(&resp, &server).unwrap();
         assert!(w.policy.is_none(), "支援但不受管");
     }
 

@@ -754,6 +754,7 @@ async fn checkin_switching_to_linux_clears_violations(pool: PgPool) {
         .client(Some(&a))
         .post(s.url("/v1/checkin"))
         .json(&protocol::CheckinRequest {
+            link: None,
             os_family: Some(protocol::OsFamily::Linux),
             signing_keys: vec![],
             journal_id: None,

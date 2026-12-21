@@ -11,6 +11,7 @@ pub mod eventpush;
 pub mod exposure;
 pub mod journal;
 pub mod lifecycle;
+pub mod link;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod linux_parse;

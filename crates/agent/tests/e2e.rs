@@ -92,6 +92,7 @@ async fn client_maps_status_codes(pool: PgPool) {
     let c = ServerClient::new(&e.url(), &e.root_pem(), None).unwrap();
 
     let checkin = CheckinRequest {
+        link: None,
         os_family: None,
         signing_keys: vec![],
         journal_id: None,
@@ -163,6 +164,66 @@ async fn unreachable_server_is_retry() {
     let c = ServerClient::new("https://127.0.0.1:1", &root, None).unwrap();
     let r = c.renew(&protocol::RenewRequest { csr_pem: csr() }).await;
     assert!(matches!(r, Err(ClientError::Retry(None))), "{r:?}");
+}
+
+/// 真的走 TLS 的各種失敗要記到對的類別
+#[tokio::test]
+async fn link_quality_is_classified() {
+    use axum::body::Body;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    #[allow(deprecated)] // ring 沒有後量子演算法，專案目前統一使用 ring
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let pki = tempfile::tempdir().unwrap();
+    ca::init_ca(pki.path(), vec!["127.0.0.1".into()]).unwrap();
+    // 回應到一半就斷線
+    let cut = || async {
+        Body::from_stream(futures_util::stream::iter([
+            Ok(bytes::Bytes::from_static(b"{")),
+            Err(std::io::Error::other("cut")),
+        ]))
+    };
+    let app = axum::Router::new()
+        .route("/busy/v1/renew", post(|| async { StatusCode::BAD_GATEWAY }))
+        .route("/denied/v1/renew", post(|| async { StatusCode::FORBIDDEN }))
+        .route("/cut/v1/renew", post(cut));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("https://127.0.0.1:{}", l.local_addr().unwrap().port());
+    tokio::spawn(tls::serve_mtls(
+        l,
+        tls::server_config(pki.path()).unwrap(),
+        app,
+        tls::ConnLimits::default(),
+    ));
+    let link = Arc::new(endpoint_agent::link::LinkCounters::default());
+    let conn = |url: &str| endpoint_agent::client::Connection {
+        url: url.into(),
+        root_pem: std::fs::read_to_string(pki.path().join("root.pem")).unwrap(),
+        identity_pem: None,
+        link: Some(link.clone()),
+    };
+    let renew = |c: endpoint_agent::client::Connection| async move {
+        let r = protocol::RenewRequest { csr_pem: csr() };
+        assert!(c.client().unwrap().renew(&r).await.is_err());
+    };
+    renew(conn("https://127.0.0.1:1")).await;
+    for p in ["busy", "denied", "cut"] {
+        renew(conn(&format!("{base}/{p}"))).await;
+    }
+    // 連到分點快取的失敗不算
+    renew(conn(&base).to_cache("https://127.0.0.1:1")).await;
+    let s = link.snapshot().unwrap();
+    assert_eq!(
+        (
+            s.connect_failed,
+            s.server_busy,
+            s.ok,
+            s.interrupted,
+            s.timed_out,
+            s.offline
+        ),
+        (1, 1, 1, 1, 0, 0)
+    );
 }
 
 use std::sync::{Arc, Mutex};
@@ -912,6 +973,7 @@ mod deploy {
     async fn spec(c: &ServerClient) -> PackageSpec {
         let r = c
             .checkin(&CheckinRequest {
+                link: None,
                 os_family: None,
                 signing_keys: vec![],
                 journal_id: None,
@@ -1032,15 +1094,19 @@ mod deploy {
     fn work(a: &Agent<Fake>, e: &Env, assignments: Vec<protocol::deploy::Assignment>) -> Work {
         Work {
             assignments,
-            server_url: e.url(),
-            root_pem: e.root_pem(),
-            identity_pem: a.state().identity_pem(),
+            server: endpoint_agent::client::Connection {
+                url: e.url(),
+                root_pem: e.root_pem(),
+                identity_pem: a.state().identity_pem(),
+                link: None,
+            },
             package_source: None,
         }
     }
 
     async fn assignments(c: &ServerClient) -> Vec<protocol::deploy::Assignment> {
         c.checkin(&CheckinRequest {
+            link: None,
             os_family: None,
             signing_keys: vec![],
             journal_id: None,
@@ -2510,7 +2576,7 @@ mod commands {
         command(&e, s.device, "reboot", None).await;
         let good = work(&mut s).await;
         let offline = CommandWork {
-            server_url: "https://127.0.0.1:1".into(),
+            server: good.server.to_cache("https://127.0.0.1:1"),
             ..good.clone()
         };
         let mut worker = CommandWorker::new(e.dir.path(), s.host.clone());

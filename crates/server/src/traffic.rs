@@ -16,6 +16,7 @@ use axum::extract::{MatchedPath, Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
 use hyper::body::{Frame, SizeHint};
+use protocol::LinkStats;
 use sqlx::PgPool;
 use time::OffsetDateTime;
 
@@ -133,11 +134,53 @@ impl Cell {
 
 type Cells = BTreeMap<(i64, Kind), Cell>;
 
+/// 每次回報的計數上限：時鐘或程式錯誤的端點不能毀掉整個據點的數字
+const MAX_COUNT: u32 = 10_000;
+const MAX_SLOWEST_MS: u32 = 3_600_000;
+
+/// 一格內 Agent 回報的連線品質
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Quality {
+    reports: u64,
+    trouble: u64,
+    ok: u64,
+    connect_failed: u64,
+    timed_out: u64,
+    interrupted: u64,
+    server_busy: u64,
+    offline: u64,
+    slowest_ms: u32,
+}
+
+impl Quality {
+    fn add(&mut self, l: &LinkStats) {
+        let c = |n: u32| u64::from(n.min(MAX_COUNT));
+        self.reports += 1;
+        if l.connect_failed > 0 || l.timed_out > 0 || l.interrupted > 0 {
+            self.trouble += 1;
+        }
+        self.ok += c(l.ok);
+        self.connect_failed += c(l.connect_failed);
+        self.timed_out += c(l.timed_out);
+        self.interrupted += c(l.interrupted);
+        self.server_busy += c(l.server_busy);
+        self.offline += c(l.offline);
+        self.slowest_ms = self.slowest_ms.max(l.slowest_ms.min(MAX_SLOWEST_MS));
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct Slot {
     /// Unix 時間 ÷ [`SLOT_SECS`]
     index: i64,
     cells: Cells,
+    quality: BTreeMap<i64, Quality>,
+}
+
+impl Slot {
+    fn is_empty(&self) -> bool {
+        self.cells.is_empty() && self.quality.is_empty()
+    }
 }
 
 #[derive(Default)]
@@ -157,10 +200,10 @@ impl Slots {
             &mut self.current,
             Slot {
                 index,
-                cells: Cells::new(),
+                ..Slot::default()
             },
         );
-        if old.cells.is_empty() {
+        if old.is_empty() {
             return;
         }
         self.done.push_back(old);
@@ -199,6 +242,13 @@ impl Traffic {
         self.add_at(slot_of(OffsetDateTime::now_utc()), site, kind, cell);
     }
 
+    /// Agent 報到時附上的連線品質，計入收到的這一格
+    fn add_quality(&self, site: i64, link: &LinkStats) {
+        let mut s = lock(&self.slots);
+        s.roll(slot_of(OffsetDateTime::now_utc()));
+        s.current.quality.entry(site).or_default().add(link);
+    }
+
     /// 寫入已結束的格；`all` 時連目前這格也寫（關閉前）。失敗時保留，下次再寫
     pub async fn flush(&self, pool: &PgPool, all: bool) -> Result<usize, sqlx::Error> {
         self.flush_at(pool, slot_of(OffsetDateTime::now_utc()), all)
@@ -210,10 +260,14 @@ impl Traffic {
         {
             let mut s = lock(&self.slots);
             s.roll(index);
-            if all && !s.current.cells.is_empty() {
-                let cells = std::mem::take(&mut s.current.cells);
+            if all && !s.current.is_empty() {
                 let index = s.current.index;
-                s.done.push_back(Slot { index, cells });
+                let empty = Slot {
+                    index,
+                    ..Slot::default()
+                };
+                let slot = std::mem::replace(&mut s.current, empty);
+                s.done.push_back(slot);
             }
         }
         let mut n = 0;
@@ -293,6 +347,36 @@ async fn write(pool: &PgPool, slot: &Slot) -> Result<(), sqlx::Error> {
     .bind(col(3))
     .execute(&mut *tx)
     .await?;
+    for (site, q) in &slot.quality {
+        sqlx::query(
+            "INSERT INTO site_link (hour, site_id, reports, reports_trouble, ok, connect_failed, \
+                                    timed_out, interrupted, server_busy, offline, slowest_ms) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+             ON CONFLICT (hour, site_id) DO UPDATE SET \
+                 reports = site_link.reports + EXCLUDED.reports, \
+                 reports_trouble = site_link.reports_trouble + EXCLUDED.reports_trouble, \
+                 ok = site_link.ok + EXCLUDED.ok, \
+                 connect_failed = site_link.connect_failed + EXCLUDED.connect_failed, \
+                 timed_out = site_link.timed_out + EXCLUDED.timed_out, \
+                 interrupted = site_link.interrupted + EXCLUDED.interrupted, \
+                 server_busy = site_link.server_busy + EXCLUDED.server_busy, \
+                 offline = site_link.offline + EXCLUDED.offline, \
+                 slowest_ms = GREATEST(site_link.slowest_ms, EXCLUDED.slowest_ms)",
+        )
+        .bind(hour)
+        .bind(site)
+        .bind(to_i64(q.reports))
+        .bind(to_i64(q.trouble))
+        .bind(to_i64(q.ok))
+        .bind(to_i64(q.connect_failed))
+        .bind(to_i64(q.timed_out))
+        .bind(to_i64(q.interrupted))
+        .bind(to_i64(q.server_busy))
+        .bind(to_i64(q.offline))
+        .bind(i32::try_from(q.slowest_ms).unwrap_or(i32::MAX))
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await
 }
 
@@ -351,13 +435,20 @@ impl ConnTraffic {
         })
     }
 
-    /// 已驗證的裝置報到：這條連線與之後同一張憑證的連線都算在這個據點
-    pub fn checked_in(&self, site: Option<i64>) {
-        let site = site.unwrap_or(UNMAPPED);
-        if let Some(f) = &self.fingerprint {
-            lock(&self.traffic.sites).insert(f.clone(), site);
+    /// 已驗證的裝置報到：這條連線與之後同一張憑證的連線都算在這個據點。
+    /// `known` 為 false（端點讀不到 IP）時不改變據點
+    pub fn checked_in(&self, site: Option<i64>, known: bool, link: Option<&LinkStats>) {
+        if known {
+            let site = site.unwrap_or(UNMAPPED);
+            if let Some(f) = &self.fingerprint {
+                lock(&self.traffic.sites).insert(f.clone(), site);
+            }
+            lock(&self.state).site = Some(site);
         }
-        lock(&self.state).site = Some(site);
+        if let Some(l) = link {
+            let site = lock(&self.state).site.unwrap_or(UNMAPPED);
+            self.traffic.add_quality(site, l);
+        }
     }
 
     /// 已驗證的快取：只影響這條連線（每個請求都會重新查所屬據點）
