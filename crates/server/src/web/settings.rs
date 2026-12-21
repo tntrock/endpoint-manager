@@ -148,7 +148,7 @@ async fn build(
         label: c.label,
         until: super::fmt_time(st, Some(c.not_after)),
         days: c.days_left(now),
-        soon: c.days_left(now) < crate::ca::EXPIRY_WARN_DAYS,
+        soon: c.expires_soon(now),
     });
     Ok(SettingsPage {
         nav: Nav::new(s, "settings"),

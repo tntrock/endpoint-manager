@@ -500,18 +500,14 @@ async fn todo(st: &AppState, s: &Session, pending: i64) -> Result<Vec<TodoItem>,
     // 伺服器自己的憑證：過期後所有 Agent 會同時斷線
     if s.all_devices() {
         let now = time::OffsetDateTime::now_utc();
-        for c in st.certs.iter() {
-            let days = c.days_left(now);
-            if days < crate::ca::EXPIRY_WARN_DAYS {
-                out.push(TodoItem {
-                    severity: "high",
-                    title: format!("{}即將到期", c.label),
-                    detail: "右邊是剩餘天數；過期後所有 Agent 會連不上",
-                    count: days.max(0),
-                    href: "/settings#certs".into(),
-                });
-            }
-        }
+        let soon = st.certs.iter().filter(|c| c.expires_soon(now));
+        out.extend(soon.map(|c| TodoItem {
+            severity: "high",
+            title: format!("{}即將到期", c.label),
+            detail: "右邊是剩餘天數；過期後所有 Agent 會連不上",
+            count: c.days_left(now).max(0),
+            href: "/settings#certs".into(),
+        }));
     }
     // 分點快取：離線時該據點的派送改向總部下載（或等待，依據點設定）；只給平台管理員
     if s.all_devices() {

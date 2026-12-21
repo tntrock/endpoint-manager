@@ -315,12 +315,7 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
         loop {
             tick.tick().await;
             let now = time::OffsetDateTime::now_utc();
-            for c in certs
-                .iter()
-                .filter(|c| c.days_left(now) < ca::EXPIRY_WARN_DAYS)
-            {
-                tracing::warn!(cert = c.name, not_after = %c.not_after, "certificate expires soon");
-            }
+            ca::warn_expiring(&certs, now);
             if let Err(e) =
                 partitions::maintain_partitions(&part_pool, time::OffsetDateTime::now_utc()).await
             {

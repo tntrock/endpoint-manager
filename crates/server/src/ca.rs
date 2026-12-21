@@ -30,6 +30,19 @@ impl CertExpiry {
     pub fn days_left(&self, now: time::OffsetDateTime) -> i64 {
         (self.not_after - now).whole_days()
     }
+
+    pub fn expires_soon(&self, now: time::OffsetDateTime) -> bool {
+        self.days_left(now) < EXPIRY_WARN_DAYS
+    }
+}
+
+/// 快到期的憑證寫進日誌；回傳有幾張
+pub fn warn_expiring(certs: &[CertExpiry], now: time::OffsetDateTime) -> usize {
+    let soon = certs.iter().filter(|c| c.expires_soon(now));
+    soon.inspect(
+        |c| tracing::warn!(cert = c.name, not_after = %c.not_after, "certificate expires soon"),
+    )
+    .count()
 }
 
 /// 檔案裡第一張憑證
@@ -385,6 +398,8 @@ mod tests {
         let old_key = std::fs::read(d.join("server.key")).unwrap();
         let later = time::OffsetDateTime::now_utc() + Duration::days(800);
         assert_eq!(before[0].days_left(later), 24);
+        assert_eq!(warn_expiring(&before, later), 1, "只有伺服器憑證");
+        assert_eq!(warn_expiring(&before, later - Duration::days(100)), 0);
 
         // 沒指定名稱：沿用；不需要離線保存的 root.key
         std::fs::remove_file(d.join("root.key")).unwrap();
