@@ -131,9 +131,9 @@ TPM 金鑰與遠端證明仍留待之後。
 
 ## 9. 維護時段
 
-規格（待確認）：`docs/superpowers/specs/2026-12-22-maintenance-windows-design.md`。分三期：軟體派送與遠端指令 → 自動重新開機 → Windows 更新排程。
+規格：`docs/superpowers/specs/2026-12-22-maintenance-windows-design.md`。分三期：軟體派送與遠端指令 → 自動重新開機 → Windows 更新排程。
 
-- 派送、更新與重新開機只在指定時間進行，依群組或據點設定。
+- 派送、更新與重新開機只在指定時間進行，依群組設定。
 - 排在第 10 項之前，Linux 派送才能直接套用。
 
 ## 10. Linux 軟體派送與更新
