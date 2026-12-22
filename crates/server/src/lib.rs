@@ -37,6 +37,7 @@ pub mod secret;
 pub mod signing;
 pub mod stats;
 pub mod tls;
+pub mod tls_sessions;
 pub mod tokens;
 pub mod totp;
 pub mod traffic;

@@ -1,11 +1,12 @@
-//! 模擬大量 Agent：註冊、心跳、上傳完整軟體清單。每次請求都新建連線（與真實 Agent 相同）。
+//! 模擬大量 Agent：註冊、心跳、上傳完整軟體清單。每次請求都新建連線，並重用這台的 TLS 工作階段（與真實 Agent 相同）。
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use endpoint_agent::client::ServerClient;
+use endpoint_agent::client::{Connection, REQUEST_TIMEOUT, ServerClient};
+use endpoint_agent::tls::TlsSessions;
 use protocol::{
     Arch, CheckinRequest, EnrollRequest, InventoryPayload, InventoryUpload, Probe, RegKind,
     RegState, RegistryQuery, RegistryValue, SCHEMA_VERSION, Section, SecurityInfo, SoftwareItem,
@@ -27,6 +28,8 @@ pub struct Target {
 pub struct Device {
     pub device_id: Uuid,
     pub identity_pem: String,
+    #[serde(skip)]
+    pub tls: Arc<TlsSessions>,
 }
 
 #[derive(Debug)]
@@ -76,7 +79,18 @@ pub fn software(device: usize, items: usize) -> Vec<SoftwareItem> {
 }
 
 fn client(t: &Target, d: Option<&Device>) -> anyhow::Result<ServerClient> {
-    ServerClient::new(&t.server, &t.root_pem, d.map(|d| d.identity_pem.clone()))
+    connection(t, d).client()
+}
+
+fn connection(t: &Target, d: Option<&Device>) -> Connection {
+    Connection {
+        url: t.server.clone(),
+        root_pem: t.root_pem.clone(),
+        identity_pem: d.map(|d| d.identity_pem.clone()),
+        link: None,
+        tls: d.map(|d| d.tls.clone()).unwrap_or_default(),
+        timeout: REQUEST_TIMEOUT,
+    }
 }
 
 fn checkin_req(ip: &str, section_hashes: BTreeMap<Section, String>) -> CheckinRequest {
@@ -118,6 +132,7 @@ async fn enroll_one(t: &Target, token: &str, n: usize) -> anyhow::Result<Device>
     Ok(Device {
         device_id: resp.device_id,
         identity_pem: format!("{}{}", resp.certificate_chain_pem, key.serialize_pem()),
+        tls: Default::default(),
     })
 }
 
@@ -605,8 +620,7 @@ pub async fn cache_deploy(t: &Target, devices: &[Device], concurrency: usize) ->
                 no_source.fetch_add(1, Ordering::Relaxed);
                 return None;
             };
-            let cache =
-                ServerClient::new(&src.url, &t.root_pem, Some(d.identity_pem.clone())).ok()?;
+            let cache = connection(&t, Some(&d)).to_cache(&src.url).client().ok()?;
             let source = match verify_with_retry(&cache, &first.package, &busy).await {
                 Ok(()) => DownloadSource::Cache,
                 Err(DownloadError::Unreachable) => {

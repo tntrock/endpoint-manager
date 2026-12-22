@@ -201,6 +201,7 @@ async fn link_quality_is_classified() {
         root_pem: std::fs::read_to_string(pki.path().join("root.pem")).unwrap(),
         identity_pem: None,
         link: Some(link.clone()),
+        tls: Default::default(),
         timeout: endpoint_agent::client::REQUEST_TIMEOUT,
     };
     let renew = |c: endpoint_agent::client::Connection| async move {
@@ -897,6 +898,127 @@ async fn new_events_are_pushed_without_waiting_for_checkin(pool: PgPool) {
     task.await.unwrap();
 }
 
+/// 重用 TLS 工作階段：恢復的連線仍以指紋查資料庫，撤銷、換發與伺服器重新啟動都照常運作
+mod resumption {
+    use super::*;
+    use axum::extract::Request;
+    use rustls::HandshakeKind;
+    use tokio::net::TcpStream;
+    use tokio_rustls::TlsAcceptor;
+    use tokio_rustls::server::TlsStream;
+
+    /// 每條連線的握手方式與用戶端憑證指紋
+    type Seen = Arc<Mutex<Vec<(HandshakeKind, Option<String>)>>>;
+    type Config = Arc<Mutex<Arc<rustls::ServerConfig>>>;
+
+    struct Recorder {
+        tcp: TcpListener,
+        config: Config,
+        seen: Seen,
+    }
+
+    impl axum::serve::Listener for Recorder {
+        type Io = TlsStream<TcpStream>;
+        type Addr = ();
+
+        async fn accept(&mut self) -> (Self::Io, ()) {
+            loop {
+                let (tcp, _) = self.tcp.accept().await.unwrap();
+                let config = self.config.lock().unwrap().clone();
+                let Ok(tls) = TlsAcceptor::from(config).accept(tcp).await else {
+                    continue;
+                };
+                let conn = tls.get_ref().1;
+                let fp = conn.peer_certificates().map(|c| ca::fingerprint(&c[0]));
+                let kind = conn.handshake_kind().unwrap();
+                self.seen.lock().unwrap().push((kind, fp));
+                return (tls, ());
+            }
+        }
+
+        fn local_addr(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// 與正式伺服器相同的 TLS 設定與路由，另外記錄每次握手
+    async fn serve(e: &Env) -> (Seen, Config) {
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = AgentConfig::load(e.dir.path()).unwrap();
+        cfg.server_url = format!("https://127.0.0.1:{}", tcp.local_addr().unwrap().port());
+        cfg.save(e.dir.path()).unwrap();
+        let seen = Seen::default();
+        let config = Arc::new(Mutex::new(tls::server_config(e._pki.path()).unwrap()));
+        let s = seen.clone();
+        let peer = axum::extract::ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 1)));
+        // 測試一次只有一條連線：最後一次握手就是這個請求的
+        let app = agent_router(e.state.clone()).layer(axum::middleware::map_request(
+            move |mut r: Request| {
+                let fp = s.lock().unwrap().last().unwrap().1.clone();
+                if let Some(fingerprint) = fp {
+                    r.extensions_mut().insert(tls::PeerCert { fingerprint });
+                }
+                r.extensions_mut().insert(peer);
+                async move { r }
+            },
+        ));
+        let listener = Recorder {
+            tcp,
+            config: config.clone(),
+            seen: seen.clone(),
+        };
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        (seen, config)
+    }
+
+    fn last(seen: &Seen) -> (HandshakeKind, Option<String>) {
+        seen.lock().unwrap().last().unwrap().clone()
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn sessions_resume_but_every_request_is_authorized(pool: PgPool) {
+        let e = env(pool, 1).await;
+        let (seen, config) = serve(&e).await;
+        let mut a = Agent::new(e.dir.path(), Fake::new()).unwrap();
+        next(a.run_cycle().await);
+        assert!(a.state().is_enrolled());
+        let (_, first) = last(&seen);
+        assert!(first.is_some());
+        for _ in 0..3 {
+            next(a.run_cycle().await);
+            assert_eq!(last(&seen), (HandshakeKind::Resumed, first.clone()));
+        }
+
+        // 伺服器重新啟動：工作階段消失，自動做完整握手，之後又能重用
+        *config.lock().unwrap() = tls::server_config(e._pki.path()).unwrap();
+        next(a.run_cycle().await);
+        assert_eq!(last(&seen).0, HandshakeKind::Full);
+        next(a.run_cycle().await);
+        assert_eq!(last(&seen).0, HandshakeKind::Resumed);
+
+        // 換發：下一次報到用新的憑證做完整握手，不會沿用舊憑證的工作階段
+        sqlx::query("UPDATE device_certs SET not_after = now() + interval '5 days'")
+            .execute(&e.pool)
+            .await
+            .unwrap();
+        next(a.run_cycle().await);
+        next(a.run_cycle().await);
+        let (kind, renewed) = last(&seen);
+        assert_eq!(kind, HandshakeKind::Full);
+        assert_ne!(renewed, first);
+        next(a.run_cycle().await);
+        assert_eq!(last(&seen), (HandshakeKind::Resumed, renewed.clone()));
+
+        // 撤銷：連線可以恢復，但請求被拒
+        sqlx::query("UPDATE device_certs SET revoked_at = now()")
+            .execute(&e.pool)
+            .await
+            .unwrap();
+        assert_eq!(a.run_cycle().await, Cycle::Stop);
+        assert_eq!(last(&seen), (HandshakeKind::Resumed, renewed));
+    }
+}
+
 mod deploy {
     use super::*;
     use endpoint_agent::client::DownloadError;
@@ -1100,6 +1222,7 @@ mod deploy {
                 root_pem: e.root_pem(),
                 identity_pem: a.state().identity_pem(),
                 link: None,
+                tls: Default::default(),
                 timeout: endpoint_agent::client::REQUEST_TIMEOUT,
             },
             package_source: None,
