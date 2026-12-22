@@ -1597,7 +1597,14 @@ mod deploy {
     #[sqlx::test(migrations = false)]
     async fn install_reboot_is_remembered(pool: PgPool) {
         let e = env(pool, 1).await;
-        let (_a, mut worker, _runner, w, d) = setup(&e, 3010, true).await;
+        let (_a, worker, runner, w, d) = setup(&e, 3010, true).await;
+        // 已排定重新開機：不開始安裝，稍後再試
+        let activity = Arc::new(endpoint_agent::reboot::Activity::default());
+        assert!(activity.schedule());
+        let mut worker = worker.with_activity(activity);
+        assert!(worker.pass(&w).await.is_some());
+        assert_eq!(runner.runs.load(Ordering::SeqCst), 0);
+        let mut worker = worker.with_activity(Default::default());
         worker.pass(&w).await;
         assert_eq!(status(&e, d).await.unwrap().0, "reboot_required");
         assert!(worker.state().reboot_at.is_some());
@@ -1679,10 +1686,13 @@ mod deploy {
     async fn agent_hands_assignments_to_worker(pool: PgPool) {
         let e = env(pool, 1).await;
         let (tx, rx) = tokio::sync::watch::channel(None);
+        let (window_tx, window_rx) = tokio::sync::watch::channel(sundays(None));
         let mut a = Agent::new(e.dir.path(), Fake::new())
             .unwrap()
+            .with_maintenance(window_tx)
             .with_deploy(tx);
         a.run_cycle().await;
+        assert!(window_rx.borrow().is_none(), "伺服器沒有下發維護時段");
         assert!(
             rx.borrow()
                 .as_ref()

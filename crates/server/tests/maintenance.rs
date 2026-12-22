@@ -217,6 +217,30 @@ async fn old_agents_are_gated_new_agents_get_rules(pool: PgPool) {
     assert_eq!(ids(&checkin(&s, &a, None).await), [normal, urgent]);
     let m = checkin(&s, &a, Some(TPE)).await.maintenance.unwrap();
     assert!(m.auto_reboot && !m.deploy);
+
+    // 自動重新開機的事件出現在裝置的時間軸
+    let up = protocol::EventsUpload {
+        journal_id: uuid::Uuid::new_v4(),
+        events: vec![protocol::AgentEvent {
+            seq: 1,
+            at: time::OffsetDateTime::now_utc(),
+            kind: protocol::AgentEvent::MAINTENANCE_REBOOT.into(),
+            data: serde_json::json!({"reasons": ["updates"], "notice_minutes": 15}),
+        }],
+    };
+    let r = s
+        .client(Some(&a))
+        .post(s.url("/v1/events"))
+        .json(&up)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let c = s.admin_client().await;
+    let (_, html) = s
+        .page(&c, &format!("/devices/{}/tab/timeline", a.device_id))
+        .await;
+    assert!(html.contains("維護時段：自動重新開機"), "{html}");
 }
 
 #[sqlx::test(migrations = false)]

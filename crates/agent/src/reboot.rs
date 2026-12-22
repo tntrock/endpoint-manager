@@ -76,7 +76,7 @@ impl Activity {
     }
 
     /// 排定重新開機；有工作進行中時回 false
-    fn schedule(&self) -> bool {
+    pub fn schedule(&self) -> bool {
         let mut i = self.lock();
         if i.busy > 0 {
             return false;
@@ -450,6 +450,24 @@ mod tests {
         assert_eq!(t.calls(), 1);
         assert!(t.activity.enter_install().is_some());
         assert!(t.journal.lock().unwrap().is_empty());
+    }
+
+    /// 背景迴圈：沒報到過時不動作，拿到維護時段後檢查兩次就重開，收到停止訊號結束
+    #[tokio::test(start_paused = true)]
+    async fn loop_reboots_and_stops() {
+        let t = T::new(false);
+        t.updates.reboot.store(true, Ordering::SeqCst);
+        *t.clock.lock().unwrap() = datetime!(2026-12-23 02:10);
+        let (tx, rx) = watch::channel(None);
+        let (stop, stopped) = watch::channel(false);
+        let task = tokio::spawn(run(t.worker(), rx, stopped));
+        tokio::time::sleep(CHECK_EVERY * 3).await;
+        assert_eq!(t.calls(), 0);
+        tx.send_replace(Some(t.m.clone()));
+        tokio::time::sleep(CHECK_EVERY * 3).await;
+        assert_eq!(t.calls(), 1);
+        stop.send(true).unwrap();
+        task.await.unwrap();
     }
 
     /// 狀態檔寫不進去就不重開
