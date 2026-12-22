@@ -7,7 +7,7 @@ use super::matcher::Glob;
 
 pub const MAX_PATTERN_LEN: usize = 256;
 
-pub const KINDS: [&str; 28] = [
+pub const KINDS: [&str; 29] = [
     "forbidden_software",
     "required_software",
     "software_allowlist",
@@ -36,6 +36,7 @@ pub const KINDS: [&str; 28] = [
     "rdp_users",
     "account_flags",
     "weak_permissions",
+    "known_vulns",
 ];
 
 /// 對外開放的服務：內建的服務與連接埠（錯誤設定規格 §5.2）
@@ -91,6 +92,7 @@ pub fn kind_label(kind: &str) -> &'static str {
         "rdp_users" => "遠端桌面使用者",
         "account_flags" => "帳號設定",
         "weak_permissions" => "權限過寬",
+        "known_vulns" => "已知漏洞",
         _ => "未知類型",
     }
 }
@@ -289,7 +291,21 @@ pub enum Params {
         /// 例外路徑或名稱（萬用字元）
         except_paths: Vec<String>,
     },
+    KnownVulns(KnownVulnsParams),
 }
+
+/// 已知漏洞規則（弱點比對規格 §8）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownVulnsParams {
+    /// None：只看已遭利用的；否則嚴重程度達到這個等級就算
+    pub min_severity: Option<crate::vulns::Severity>,
+    /// 修正發佈後的寬限天數
+    pub grace_days: u32,
+    pub except_cves: Vec<String>,
+}
+
+/// 已知漏洞規則：寬限天數上限
+pub const MAX_GRACE_DAYS: u32 = 365;
 
 /// 帳號設定規則：勾選的項目（錯誤設定規格 §6.2）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -553,6 +569,7 @@ pub enum Check {
     WeakPermissions {
         except_paths: Vec<Glob>,
     },
+    KnownVulns(KnownVulnsParams),
 }
 
 impl Check {
@@ -657,6 +674,17 @@ struct RawSsh {
 struct RawWeakPermissions {
     #[serde(default)]
     except_paths: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawKnownVulns {
+    /// `exploited`，或最低的嚴重程度
+    scope: String,
+    #[serde(default)]
+    grace_days: u32,
+    #[serde(default)]
+    except_cves: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1207,6 +1235,30 @@ impl Params {
                     except_paths: exceptions("例外路徑", r.except_paths)?,
                 })
             }
+            "known_vulns" => {
+                use crate::vulns::Severity as Sev;
+                let r: RawKnownVulns = from(v)?;
+                let min_severity = match (r.scope.as_str(), Sev::parse(&r.scope)) {
+                    ("exploited", _) => None,
+                    (_, Sev::Unrated) => return Err("請選擇要檢查哪些漏洞".into()),
+                    (_, s) => Some(s),
+                };
+                if r.grace_days > MAX_GRACE_DAYS {
+                    return Err(format!("寬限天數必須是 0–{MAX_GRACE_DAYS}"));
+                }
+                let except_cves: Vec<String> = exceptions("例外 CVE", r.except_cves)?
+                    .iter()
+                    .map(|c| c.to_uppercase())
+                    .collect();
+                if let Some(bad) = except_cves.iter().find(|c| !crate::vulns::valid_cve(c)) {
+                    return Err(format!("{bad} 不是 CVE 編號"));
+                }
+                Ok(Params::KnownVulns(KnownVulnsParams {
+                    min_severity,
+                    grace_days: r.grace_days,
+                    except_cves,
+                }))
+            }
             "account_flags" => {
                 let r: RawAccountFlags = from(v)?;
                 let checks = AccountChecks {
@@ -1293,6 +1345,7 @@ impl Params {
             Params::RdpUsers { .. } => "rdp_users",
             Params::AccountFlags { .. } => "account_flags",
             Params::WeakPermissions { .. } => "weak_permissions",
+            Params::KnownVulns(_) => "known_vulns",
         }
     }
 
@@ -1539,6 +1592,14 @@ impl Params {
                     m.insert("except_paths".into(), json!(except_paths));
                 }
             }
+            Params::KnownVulns(p) => {
+                let scope = p.min_severity.map_or("exploited", |s| s.as_str());
+                m.insert("scope".into(), json!(scope));
+                m.insert("grace_days".into(), json!(p.grace_days));
+                if !p.except_cves.is_empty() {
+                    m.insert("except_cves".into(), json!(p.except_cves));
+                }
+            }
             Params::OpenShare(p) => {
                 for (k, on) in [
                     ("anonymous", p.anonymous),
@@ -1735,6 +1796,7 @@ impl Params {
             Params::WeakPermissions { except_paths } => Check::WeakPermissions {
                 except_paths: except_paths.iter().map(|i| Glob::new(i)).collect(),
             },
+            Params::KnownVulns(p) => Check::KnownVulns(p.clone()),
             Params::OpenShare(p) => Check::OpenShare {
                 anonymous: p.anonymous,
                 all_users: p.all_users,
@@ -2158,6 +2220,32 @@ mod tests {
         assert_eq!(kind_platform("ssh_config"), Platform::Linux);
         assert_eq!(kind_platform("exposed_service"), Platform::Both);
         assert_eq!(kind_platform("rdp_users"), Platform::Windows);
+    }
+
+    #[test]
+    fn known_vulns_params() {
+        let p = Params::parse(
+            "known_vulns",
+            &json!({"scope": "exploited", "grace_days": 14, "except_cves": [" cve-2026-1001 ", ""]}),
+        )
+        .unwrap();
+        assert_eq!(
+            p.to_json(),
+            json!({"scope": "exploited", "grace_days": 14, "except_cves": ["CVE-2026-1001"]})
+        );
+        assert_eq!(Params::parse(p.kind(), &p.to_json()).unwrap(), p);
+        assert_eq!(p.compile().platform(), Platform::Windows);
+        assert_eq!(kind_platform("known_vulns"), Platform::Windows);
+        let p = Params::parse("known_vulns", &json!({"scope": "important"})).unwrap();
+        assert_eq!(p.to_json(), json!({"scope": "important", "grace_days": 0}));
+        for (bad, want) in [
+            (json!({"scope": "x"}), "請選擇"),
+            (json!({"scope": "low", "grace_days": 366}), "寬限"),
+            (json!({"scope": "low", "except_cves": ["CVE-1"]}), "CVE-1"),
+        ] {
+            let e = Params::parse("known_vulns", &bad).unwrap_err();
+            assert!(e.contains(want), "{e}");
+        }
     }
 
     #[test]

@@ -378,5 +378,15 @@
     "kind": "weak_permissions",
     "params": {},
     "source": "https://attack.mitre.org/techniques/T1574/010/"
+  },
+  {
+    "key": "known_exploited_vulns",
+    "category": "更新",
+    "name": "已遭利用的漏洞超過 14 天沒修",
+    "description": "微軟或 CISA 標示已遭利用的 Windows 漏洞，修正發佈後 14 天內要裝好。要先到「弱點 → 資料來源」取得漏洞資料。",
+    "severity": "high",
+    "kind": "known_vulns",
+    "params": {"scope": "exploited", "grace_days": 14},
+    "source": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
   }
 ]

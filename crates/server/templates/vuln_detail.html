@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head"><div><div class="crumb"><a href="/vulnerabilities">弱點</a> ／ {{ v.cve }}</div><h1>{{ v.cve }}</h1><div class="sub">{{ v.title }}</div></div></div>
+<div class="card">
+<table>
+  <tr><th>嚴重程度</th><td><span class="tag {{ v.tone }}">{{ v.severity }}</span>{% if !v.cvss.is_empty() %} CVSS {{ v.cvss }}{% endif %}</td><th>修正發佈</th><td>{{ v.released }}</td></tr>
+  <tr><th>已遭利用</th><td>{% if v.exploited %}<span class="tag bad">是</span>{% if v.ransomware %} 曾用於勒索軟體攻擊{% endif %}{% else %}沒有紀錄{% endif %}</td><th>CISA 修正期限</th><td>{% if v.due.is_empty() %}—{% else %}{{ v.due }}{% endif %}</td></tr>
+  <tr><th>官方說明</th><td colspan="3"><a href="https://msrc.microsoft.com/update-guide/vulnerability/{{ v.cve }}" target="_blank" rel="noopener noreferrer">微軟 MSRC</a>　<a href="https://nvd.nist.gov/vuln/detail/{{ v.cve }}" target="_blank" rel="noopener noreferrer">NVD</a></td></tr>
+</table>
+</div>
+<h2>修正版號</h2>
+<table id="fixes">
+  <tr><th>Windows 版本</th><th>更新到</th><th>Hotpatch</th><th>KB</th></tr>
+  {% for f in fixes %}<tr><td>{{ f.product }}</td><td class="nw"><span class="num">{{ f.version }}</span></td><td class="nw"><span class="num">{{ f.hotpatch }}</span></td>
+    <td class="nw">{% if !f.kb.is_empty() %}<a href="https://support.microsoft.com/help/{{ f.kb }}" target="_blank" rel="noopener noreferrer">KB{{ f.kb }}</a>{% endif %}</td></tr>{% endfor %}
+</table>
+<h2>受影響的裝置 <span class="tag">{{ affected }} 台</span></h2>
+{% if rows.is_empty() %}<p class="muted">範圍內沒有裝置有這個漏洞。</p>{% else %}
+<table id="hosts">
+  <tr><th>裝置</th><th>群組</th><th>目前版號</th><th>更新到</th></tr>
+  {% for r in rows %}<tr><td><a href="/devices/{{ r.id }}">{{ r.hostname }}</a></td><td>{{ r.group }}</td><td class="nw"><span class="num">{{ r.version }}</span></td><td class="nw"><span class="num">{{ r.fixed }}</span></td></tr>{% endfor %}
+</table>
+{% if truncated %}<p class="muted">只列出前 2,000 台。</p>{% endif %}
+{% endif %}
+{% endblock %}

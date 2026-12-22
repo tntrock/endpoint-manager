@@ -288,6 +288,9 @@ pub fn spawn(pool: PgPool) {
                 if let Err(e) = cleanup_history(&pool, today).await {
                     tracing::error!(error = %e, "violation history cleanup failed");
                 }
+                if let Err(e) = crate::vulns::store::daily(&pool, today).await {
+                    tracing::error!(error = %e, "known vulnerability refresh failed");
+                }
                 if let Err(e) = refresh_dual_homed(&pool).await {
                     tracing::error!(error = %e, "dual-homed compliance refresh failed");
                 }

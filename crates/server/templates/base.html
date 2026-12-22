@@ -31,6 +31,7 @@
     {% if nav.platform %}{% call m::link(nav.section, "netdevices", "/netdevices", "network", "網路設備", "") %}{% endcall %}{% endif %}
     <div class="nav-group">安全與合規</div>
     {% call m::link(nav.section, "compliance", "/compliance", "compliance", "合規", "st-violating") %}{% endcall %}
+    {% call m::link(nav.section, "vulns", "/vulnerabilities", "bug", "弱點", "") %}{% endcall %}
     {% call m::link(nav.section, "updates", "/updates", "updates", "Windows Update", "") %}{% endcall %}
     <div class="nav-group">作業</div>
     {% call m::link(nav.section, "deployments", "/deployments", "deploy", "派送", "") %}{% endcall %}

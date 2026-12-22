@@ -459,6 +459,16 @@ async fn todo(st: &AppState, s: &Session, pending: i64) -> Result<Vec<TodoItem>,
             });
         }
     }
+    let exploited = super::vulns::exploited_devices(&st.pool, s).await?;
+    if exploited > 0 {
+        out.push(TodoItem {
+            severity: "high",
+            title: "已遭利用的漏洞沒修".into(),
+            detail: "攻擊者已經在用，優先更新 Windows",
+            count: exploited,
+            href: "/vulnerabilities?exploited=true".into(),
+        });
+    }
     // 竄改偵測：還沒確認的發現（有高嚴重度的才列為高）
     let sql = format!(
         "SELECT count(DISTINCT d.id), count(DISTINCT d.id) FILTER (WHERE f.severity = 'high') \

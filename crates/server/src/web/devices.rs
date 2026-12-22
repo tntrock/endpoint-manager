@@ -89,7 +89,7 @@ fn net_filter(net: &str) -> &'static str {
 }
 
 /// Linux 裝置沒有資料的分頁（合規分頁在 Linux 只放容器規則的結果）
-const WINDOWS_ONLY_TABS: &[&str] = &["security", "deployments", "updates", "patches"];
+const WINDOWS_ONLY_TABS: &[&str] = &["security", "deployments", "updates", "patches", "vulns"];
 
 /// `containers`：這台有偵測到容器執行環境（才顯示「容器」分頁）；
 /// `vms`：這台是虛擬化主機（才顯示「虛擬機」分頁）；
@@ -132,6 +132,7 @@ fn tabs_for_os(os_family: &str, containers: bool) -> Vec<(&'static str, &'static
         vec![
             ("timeline", "時間軸"),
             ("compliance", "合規"),
+            ("vulns", "弱點"),
             ("security", "安全設定"),
             ("deployments", "派送"),
             ("updates", "更新"),
@@ -912,6 +913,9 @@ pub async fn tab(
         return super::integrity::device_tab(&st, &s, id).await;
     }
 
+    if tab == "vulns" {
+        return super::vulns::device_tab(&st, id).await;
+    }
     if tab == "compliance" {
         return super::compliance::device_tab(&st, &s, id).await;
     }

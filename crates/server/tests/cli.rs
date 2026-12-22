@@ -37,3 +37,11 @@ fn server_certificate_is_renewed_from_the_command_line() {
     assert!(!r.status.success());
     assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
 }
+
+/// 沒給檔名：失敗並顯示用法，不連外
+#[test]
+fn vuln_fetch_requires_a_file() {
+    let r = run(&["vuln-fetch"]);
+    assert!(!r.status.success());
+    assert!(String::from_utf8_lossy(&r.stderr).contains("vuln-fetch <out.json.gz>"));
+}

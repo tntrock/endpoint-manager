@@ -1,0 +1,16 @@
+{% if !notice.is_empty() %}<div class="notice" role="status">{{ notice }}</div>{% endif %}
+{% if !state.is_empty() %}<div class="notice" role="status">{{ state }}{% if total == 0 %}，無法判斷有沒有漏洞{% endif %}。</div>{% endif %}
+{% if total > 0 %}
+<p><b>{% if at_least %}至少 {% endif %}{{ total }} 個漏洞沒修</b>（重大 {{ critical }}、已遭利用 {{ exploited }}）。{% if unsupported %}停止支援後的漏洞不會列在這裡，請升級到支援中的 Windows 版本。{% else %}更新到 <b class="num">{{ target }}</b>{% if !target_kb.is_empty() %}（<a href="https://support.microsoft.com/help/{{ target_kb }}" target="_blank" rel="noopener noreferrer">KB{{ target_kb }}</a>）{% endif %}以上可以全部修好。{% endif %}</p>
+<table id="vulns">
+  <tr><th>CVE</th><th>標題</th><th>嚴重程度</th><th>CISA 期限</th><th>修正發佈</th><th>修正版號</th></tr>
+  {% for r in rows %}<tr>
+    {% include "_vuln_row.html" %}
+    <td class="nw num">{{ r.due }}</td>
+    <td class="nw num">{{ r.released }}</td>
+    <td class="nw"><span class="num">{{ r.fixed }}</span></td>
+  </tr>{% endfor %}
+</table>
+{% if truncated %}<p class="muted">只列出最重要的 500 個。</p>{% endif %}
+{% else if state.is_empty() && notice.is_empty() %}<p class="ok">最近 24 個月的 Windows 漏洞都修好了。</p>{% endif %}
+<p class="muted">{% if !current.is_empty() %}目前版本：{{ current }}。{% endif %}漏洞資料時間：{{ updated }}。只含 Windows 系統本身的漏洞；裝好更新但還沒重新開機仍算有漏洞。</p>

@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head"><div><div class="crumb"><a href="/vulnerabilities">弱點</a> ／ 資料來源</div><h1>漏洞資料來源</h1><div class="sub">目前有 {{ cves }} 個 Windows 漏洞</div></div></div>
+{% if saved %}<div class="notice ok" role="status">已儲存。</div>{% endif %}
+{% if imported %}<div class="notice ok" role="status">匯入完成。</div>{% endif %}
+{% if pending %}<div class="notice" role="status">正在更新。第一次要下載約 24 個月的資料，可能需要幾分鐘，請稍後重新整理。</div>{% endif %}
+<table id="feeds">
+  <tr><th>來源</th><th>資料時間</th><th>上次檢查</th><th>狀態</th></tr>
+  {% for f in feeds %}<tr>
+    <td><a href="{{ f.url }}" target="_blank" rel="noopener noreferrer">{{ f.name }}</a></td>
+    <td class="nw"><span class="num">{{ f.ok_at }}</span></td>
+    <td class="nw"><span class="num">{{ f.checked_at }}</span></td>
+    <td>{% if !f.error.is_empty() %}<span class="tag bad">更新失敗</span> {{ f.error }}{% else if f.stale %}<span class="tag warn">沒有資料或超過 7 天</span>{% else %}<span class="tag ok">正常</span>{% endif %}</td>
+  </tr>{% endfor %}
+</table>
+<div class="card">
+  <h2>從網路更新</h2>
+  <form method="post" action="/vulnerabilities/sources">
+    <input type="hidden" name="csrf" value="{{ nav.csrf }}">
+    <p class="checks"><label><input type="checkbox" name="auto" value="1" {% if auto_update %}checked{% endif %}> 每天自動更新</label></p>
+    <div class="actions"><button class="btn primary">儲存</button></div>
+  </form>
+  <form method="post" action="/vulnerabilities/sources/fetch">
+    <input type="hidden" name="csrf" value="{{ nav.csrf }}">
+    <div class="actions"><button class="btn" {% if pending %}disabled{% endif %}>立即更新一次</button></div>
+  </form>
+  {% if !next.is_empty() %}<p class="muted">下次更新：{{ next }}</p>{% endif %}
+  <p class="muted">開啟後，伺服器會連到 <code>api.msrc.microsoft.com</code> 與 <code>www.cisa.gov</code>（HTTPS）。只下載公開資料，不送出任何裝置或軟體資訊。需要經過公司 Proxy 時，在伺服器設定環境變數 <code>HTTPS_PROXY</code>。</p>
+</div>
+<div class="card">
+  <h2>離線匯入</h2>
+  <p class="muted">伺服器不能上網時，在能上網的電腦執行 <code>endpoint-server vuln-fetch vulns.json.gz</code>，再把檔案匯入。</p>
+  <form id="vuln-import" data-csrf="{{ nav.csrf }}">
+    <p><input type="file" name="file" accept=".gz" required aria-label="匯入檔"></p>
+    <div class="actions"><button class="btn">匯入</button> <span id="import-status" class="muted" role="status"></span></div>
+  </form>
+</div>
+<script src="/static/vuln-import.js?v={{ nav.assets }}" defer></script>
+{% endblock %}

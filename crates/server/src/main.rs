@@ -10,7 +10,8 @@ const USAGE: &str = "usage:
   endpoint-server token-create <name> <max_uses> [group_name] [valid_days]
   endpoint-server admin-create <username>   (password from stdin)
   endpoint-server admin-reset-mfa <username>   (clears two-step verification)
-  endpoint-server agent-msi <template.msi> <out.msi> <server_url> <token>";
+  endpoint-server agent-msi <template.msi> <out.msi> <server_url> <token>
+  endpoint-server vuln-fetch <out.json.gz>   (downloads vulnerability data for an offline server)";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -116,6 +117,17 @@ async fn main() -> anyhow::Result<()> {
             let msi = endpoint_server::installer::build_msi(&template, &url, &args[4], &root)?;
             std::fs::write(&args[2], msi)?;
             println!("已產生 {}（內含註冊金鑰，請妥善保管）", args[2]);
+            Ok(())
+        }
+        Some("vuln-fetch") if args.len() == 2 => {
+            use endpoint_server::vulns::fetch;
+            let now = time::OffsetDateTime::now_utc();
+            let b = fetch::bundle(&fetch::client()?, &fetch::Sources::default(), now).await?;
+            std::fs::write(&args[1], b.to_gz()?).with_context(|| args[1].clone())?;
+            println!(
+                "已寫入 {}，請到管理網頁的「弱點 → 資料來源」匯入。",
+                args[1]
+            );
             Ok(())
         }
         _ => bail!("{USAGE}"),

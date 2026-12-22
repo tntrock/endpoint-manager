@@ -59,6 +59,7 @@ type FactRow = (
     Option<i32>,
     Option<String>,
     bool,
+    bool,
 );
 
 /// containers 區段（一次讀一批裝置）；jsonb 壞掉的當成沒有資料
@@ -282,12 +283,13 @@ pub async fn load_facts(
     let row: Option<FactRow> = sqlx::query_as(
         // Linux 裝置只評估容器規則（evaluate 依規則類型篩選）
         "SELECT (status = 'active' AND os_family IN ('windows', 'linux')), group_id, os_build, os_ubr, \
-         agent_version, os_family = 'linux' FROM devices WHERE id = $1",
+         agent_version, os_family = 'linux', coalesce(os_caption ILIKE '%server%', false) \
+         FROM devices WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((active, group_id, os_build, os_ubr, agent_version, linux)) = row else {
+    let Some((active, group_id, os_build, os_ubr, agent_version, linux, os_server)) = row else {
         return Ok(None);
     };
     let sections: Vec<String> =
@@ -366,8 +368,15 @@ pub async fn load_facts(
     } else {
         None
     };
+    let vulns = if linux {
+        None
+    } else {
+        Some(crate::vulns::store::snapshot(conn).await?)
+    };
     let now = time::OffsetDateTime::now_utc();
     Ok(Some(DeviceFacts {
+        os_server,
+        vulns,
         network,
         containers,
         accounts,
@@ -597,6 +606,7 @@ type BulkDeviceRow = (
     Option<i32>,
     Option<String>,
     bool,
+    bool,
 );
 type BulkSoftwareRow = (Uuid, String, Option<String>, Option<String>);
 
@@ -607,7 +617,7 @@ pub async fn load_facts_bulk(
 ) -> Result<Vec<(Uuid, DeviceFacts)>, sqlx::Error> {
     let devices: Vec<BulkDeviceRow> = sqlx::query_as(
         "SELECT id, (status = 'active' AND os_family IN ('windows', 'linux')), group_id, os_build, os_ubr, \
-         agent_version, os_family = 'linux' \
+         agent_version, os_family = 'linux', coalesce(os_caption ILIKE '%server%', false) \
          FROM devices WHERE id = ANY($1) ORDER BY id",
     )
     .bind(ids)
@@ -649,6 +659,7 @@ pub async fn load_facts_bulk(
     let mut shares = load_shares(conn, ids).await?;
     let mut exposure = load_exposure(conn, ids).await?;
     let mut permissions = load_permissions(conn, ids).await?;
+    let vulns = crate::vulns::store::snapshot(conn).await?;
     let now = time::OffsetDateTime::now_utc();
     let mut has: std::collections::HashSet<(Uuid, String)> = std::collections::HashSet::new();
     has.extend(sections);
@@ -656,10 +667,12 @@ pub async fn load_facts_bulk(
     Ok(devices
         .into_iter()
         .map(
-            |(id, active, group_id, os_build, os_ubr, agent_version, linux)| {
+            |(id, active, group_id, os_build, os_ubr, agent_version, linux, os_server)| {
                 let facts = DeviceFacts {
                     active,
                     linux,
+                    os_server,
+                    vulns: (!linux).then(|| vulns.clone()),
                     containers: has(id, "containers")
                         .then(|| containers.remove(&id))
                         .flatten(),
