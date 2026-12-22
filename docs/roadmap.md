@@ -123,7 +123,7 @@ TPM 金鑰與遠端證明仍留待之後。
 
 ## 8. 弱點比對（CVE）
 
-規格：`docs/superpowers/specs/2026-12-22-vulnerabilities-design.md`（待確認）。分三期：Windows 系統 → Linux 套件 → Windows 常見應用程式。
+規格：`docs/superpowers/specs/2026-12-22-vulnerabilities-design.md`。分三期：Windows 系統 → Linux 套件 → Windows 常見應用程式。
 
 - 用已收集的系統版本與軟體清單比對公開的漏洞資料，不主動掃描。
 - 已遭利用的漏洞（CISA KEV）排在最前面。
