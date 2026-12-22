@@ -1475,6 +1475,7 @@ mod deploy {
             deploy: true,
             give_up_days,
             auto_reboot: false,
+            update_schedule: None,
         })
     }
 
@@ -2509,6 +2510,106 @@ mod updates {
         s.host.fail_writes.store(false, Ordering::SeqCst);
         s.worker.pass(&w).await;
         assert_eq!(row(&e, s.device).await.0, "applied");
+    }
+
+    /// 維護時段的排程與更新原則各自套用、各自回報衝突；移除時還原
+    #[sqlx::test(migrations = false)]
+    async fn schedule_is_independent_of_policy(pool: PgPool) {
+        use endpoint_server::maintenance::admin as windows;
+        use protocol::maintenance::{Repeat, Rule};
+
+        let e = env(pool, 1).await;
+        let mut s = setup(&e).await;
+        s.worker.pass(&work(&s)).await;
+        let status = |e: &Env, d: uuid::Uuid| {
+            let pool = e.pool.clone();
+            async move {
+                sqlx::query_as::<_, (String, Option<String>, String)>(
+                    "SELECT state, schedule_state, schedule_detail FROM update_policy_status \
+                     WHERE device_id = $1",
+                )
+                .bind(d)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(
+            status(&e, s.device).await,
+            ("applied".into(), None, "".into())
+        );
+        let g = e.state.updates.get(&e.pool).await.unwrap();
+        let group = *g.by_group.keys().next().unwrap();
+        let mut w = windows::WindowInput {
+            name: "夜間".into(),
+            rules: vec![Rule {
+                repeat: Repeat::Month { nth: 3, day: 7 },
+                start: 120,
+                minutes: 240,
+            }],
+            applies_deploy: false,
+            give_up_days: None,
+            auto_reboot: false,
+            applies_updates: true,
+            groups: vec![group],
+        };
+        let id = windows::create(&e.pool, &w, "admin").await.unwrap();
+        e.state.maintenance.invalidate();
+        s.rx.borrow_and_update();
+        s.a.run_cycle().await;
+        assert!(s.rx.has_changed().unwrap(), "只有排程改變也要喚醒");
+        s.worker.pass(&work(&s)).await;
+        assert_eq!(value(&s, "AUOptions"), Some(PolicyData::Dword(4)));
+        assert_eq!(
+            value(&s, "ScheduledInstallThirdWeek"),
+            Some(PolicyData::Dword(1))
+        );
+        assert_eq!(
+            status(&e, s.device).await,
+            ("applied".into(), Some("applied".into()), "".into())
+        );
+
+        // GPO 改掉排程：只有排程是衝突，不寫回
+        s.host
+            .values
+            .lock()
+            .unwrap()
+            .insert("AUOptions".into(), PolicyData::Dword(3));
+        s.worker.pass(&work(&s)).await;
+        assert_eq!(
+            status(&e, s.device).await,
+            (
+                "applied".into(),
+                Some("conflict".into()),
+                "AUOptions".into()
+            )
+        );
+
+        // 改成每週：重新寫入，刪除用不到的值
+        w.rules[0].repeat = Repeat::Week { days: vec![2] };
+        windows::update(&e.pool, id, &w, None, "admin")
+            .await
+            .unwrap();
+        e.state.maintenance.invalidate();
+        s.a.run_cycle().await;
+        s.worker.pass(&work(&s)).await;
+        assert_eq!(value(&s, "AUOptions"), Some(PolicyData::Dword(4)));
+        assert_eq!(value(&s, "ScheduledInstallThirdWeek"), None);
+        assert_eq!(value(&s, "ScheduledInstallDay"), Some(PolicyData::Dword(3)));
+
+        // 刪除維護時段：還原排程，更新原則不受影響
+        windows::delete(&e.pool, id, "admin").await.unwrap();
+        e.state.maintenance.invalidate();
+        s.a.run_cycle().await;
+        s.worker.pass(&work(&s)).await;
+        for n in protocol::update::SCHEDULE_VALUE_NAMES {
+            assert_eq!(value(&s, n), None, "{n}");
+        }
+        assert!(value(&s, "DeferQualityUpdates").is_some());
+        assert_eq!(
+            status(&e, s.device).await,
+            ("applied".into(), None, "".into())
+        );
     }
 
     #[sqlx::test(migrations = false)]

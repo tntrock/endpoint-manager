@@ -437,6 +437,7 @@ pub async fn updates(t: &Target, devices: &[Device], concurrency: usize) -> (Rep
                 reboot_pending: false,
                 reboot_pending_since: None,
                 last_patch_date: Some(time::OffsetDateTime::now_utc().date()),
+                schedule: None,
             })
             .await
             .map_err(|e| eprintln!("update-status {}: {e}", d.device_id))

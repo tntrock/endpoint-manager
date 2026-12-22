@@ -591,7 +591,10 @@ impl<C: Collector> Agent<C> {
             // 只在原則變動（或伺服器支援與否改變）時喚醒 worker，連線資訊則每次都更新
             let work = update_work(&resp, &server);
             tx.send_if_modified(|cur| {
-                let changed = cur.as_ref().map(|w| &w.policy) != work.as_ref().map(|w| &w.policy);
+                let values = |w: &Option<UpdateWork>| {
+                    w.as_ref().map(|w| (w.policy.clone(), w.schedule.clone()))
+                };
+                let changed = values(cur) != values(&work);
                 *cur = work;
                 changed
             });
@@ -738,6 +741,10 @@ pub async fn run_agent<C: Collector>(
 pub fn update_work(resp: &CheckinResponse, server: &Connection) -> Option<UpdateWork> {
     resp.update_policy_hash.as_ref().map(|_| UpdateWork {
         policy: resp.update_policy.clone(),
+        schedule: resp
+            .maintenance
+            .as_ref()
+            .and_then(|m| m.update_schedule.clone()),
         server: server.clone(),
     })
 }

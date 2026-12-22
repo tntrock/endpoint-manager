@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use protocol::PatchItem;
-use protocol::update::{ApplyState, PolicyData, UpdatePolicy, VALUE_NAMES};
+use protocol::update::{ApplyState, PolicyData, SCHEDULE_VALUE_NAMES, UpdatePolicy, VALUE_NAMES};
 use serde::{Deserialize, Serialize};
 
 /// 目前套用的結果（存在 update_policy.json）
@@ -44,6 +44,11 @@ fn untouched<'a>(
         .map(|(n, _)| n)
 }
 
+/// 只寫入認得的值
+fn known(name: &str) -> bool {
+    VALUE_NAMES.contains(&name) || SCHEDULE_VALUE_NAMES.contains(&name)
+}
+
 pub fn decide(
     desired: Option<&UpdatePolicy>,
     applied: &Applied,
@@ -63,7 +68,7 @@ pub fn decide(
     if let Some(bad) = p
         .values
         .iter()
-        .find(|v| !VALUE_NAMES.contains(&v.name.as_str()) || v.data == PolicyData::Unknown)
+        .find(|v| !known(&v.name) || v.data == PolicyData::Unknown)
     {
         return Decision::Report {
             state: ApplyState::Error,
@@ -257,7 +262,7 @@ mod tests {
     #[test]
     fn unsupported_values_are_not_applied() {
         for p in [
-            policy(1, &[(A, dw(1)), ("NoAutoUpdate", dw(1))]),
+            policy(1, &[(A, dw(1)), ("NoAutoRebootWithLoggedOnUsers", dw(1))]),
             policy(1, &[(A, PolicyData::Unknown)]),
         ] {
             match decide(Some(&p), &Applied::default(), &reg(&[])) {

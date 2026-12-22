@@ -45,6 +45,7 @@ fn input(name: &str, rules: Vec<Rule>, groups: Vec<i64>) -> WindowInput {
         applies_deploy: true,
         give_up_days: None,
         auto_reboot: false,
+        applies_updates: false,
         groups,
     }
 }
@@ -454,6 +455,16 @@ async fn pages_create_edit_delete_and_permissions(pool: PgPool) {
     .await;
     assert!(st == 422 && html.contains("7–90 天"), "{html}");
 
+    // Windows 更新只接受一組排程
+    let updates = [&base[..], &[("updates", "1")]].concat();
+    let (st, html) = post(&s, &c, "/maintenance", &updates).await;
+    assert!(
+        st == 422
+            && html.contains("每週只能選一天")
+            && html.contains(r#"name="updates" value="1" checked"#),
+        "{html}"
+    );
+
     assert_eq!(post(&s, &c, "/maintenance", &base).await.0, 303);
     let id: i64 = sqlx::query_scalar("SELECT id FROM maintenance_windows")
         .fetch_one(&s.pool)
@@ -490,7 +501,7 @@ async fn pages_create_edit_delete_and_permissions(pool: PgPool) {
         s.page(&c, "/maintenance")
             .await
             .1
-            .contains("<br>自動重新開機")
+            .contains("<div>自動重新開機</div>")
     );
     // 使用中的群組不能刪除
     let e = endpoint_server::groups::delete(&s.pool, tp, "admin")
@@ -528,5 +539,93 @@ async fn pages_create_edit_delete_and_permissions(pool: PgPool) {
             "maintenance_update",
             "maintenance_delete"
         ]
+    );
+}
+
+/// Windows 更新的排程：下發、回報衝突、頁面顯示與期限提醒
+#[sqlx::test(migrations = false)]
+async fn update_schedule_is_sent_and_reported(pool: PgPool) {
+    use endpoint_server::updates::admin::{PolicyInput, create_policy};
+    use endpoint_server::updates::policy::{Deadline, PolicySettings};
+    use protocol::update::{ApplyState, PolicyData, ScheduleStatus, UpdateStatus};
+
+    let s = TestServer::start(pool).await;
+    let (a, g) = device(&s).await;
+    let mut w = WindowInput {
+        applies_updates: true,
+        ..input("夜間", vec![week(&[7], 120, 4)], vec![g])
+    };
+    let id = admin::create(&s.pool, &w, "admin").await.unwrap();
+    let plan = checkin(&s, &a, Some(TPE))
+        .await
+        .maintenance
+        .unwrap()
+        .update_schedule
+        .unwrap();
+    assert_eq!((plan.id, plan.revision), (id, 1));
+    assert!(
+        plan.values
+            .iter()
+            .any(|v| v.name == "ScheduledInstallDay" && v.data == PolicyData::Dword(1))
+    );
+
+    let c = s.admin_client().await;
+    let tab = format!("/devices/{}/tab/updates", a.device_id);
+    let (_, html) = s.page(&c, &tab).await;
+    assert!(
+        html.contains("夜間：尚未回報") && html.contains("ScheduledInstallTime = 2"),
+        "{html}"
+    );
+    let status = UpdateStatus {
+        policy_id: None,
+        revision: None,
+        state: ApplyState::Unmanaged,
+        detail: String::new(),
+        reboot_pending: false,
+        reboot_pending_since: None,
+        last_patch_date: None,
+        schedule: Some(ScheduleStatus {
+            state: ApplyState::Conflict,
+            detail: "AUOptions".into(),
+        }),
+    };
+    let r = s
+        .client(Some(&a))
+        .put(s.url("/v1/update-status"))
+        .json(&status)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let (_, html) = s.page(&c, &tab).await;
+    assert!(html.contains("夜間：衝突（AUOptions）"), "{html}");
+    let (_, html) = s.page(&c, "/maintenance").await;
+    assert!(
+        html.contains("1 台衝突或失敗") && !html.contains("設有期限"),
+        "{html}"
+    );
+    let policy = PolicyInput {
+        name: "p".into(),
+        settings: PolicySettings {
+            quality_deadline: Some(Deadline { days: 3, grace: 2 }),
+            ..Default::default()
+        },
+        groups: vec![g],
+    };
+    create_policy(&s.pool, &policy, "admin").await.unwrap();
+    let (_, html) = s.page(&c, "/maintenance").await;
+    assert!(html.contains("「台北」的更新原則設有期限"), "{html}");
+
+    // 取消勾選：不再下發排程，頁面也不再提醒
+    w.applies_updates = false;
+    admin::update(&s.pool, id, &w, Some(1), "admin")
+        .await
+        .unwrap();
+    let m = checkin(&s, &a, Some(TPE)).await.maintenance.unwrap();
+    assert!(m.update_schedule.is_none());
+    let (_, html) = s.page(&c, "/maintenance").await;
+    assert!(
+        !html.contains("台衝突") && !html.contains("設有期限"),
+        "{html}"
     );
 }

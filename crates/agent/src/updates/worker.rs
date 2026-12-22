@@ -5,13 +5,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use protocol::update::{ApplyState, MAX_DETAIL_LEN, PolicyData, UpdatePolicy, UpdateStatus};
+use protocol::update::{
+    ApplyState, MAX_DETAIL_LEN, PolicyData, ScheduleStatus, UpdatePolicy, UpdateStatus,
+};
 use protocol::{InventoryPayload, Section};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use super::host::WuHost;
-use super::logic::{Decision, decide, last_patch_date};
+use super::logic::{Applied, Decision, decide, last_patch_date};
 use super::state::UpdateState;
 use crate::client::Connection;
 use crate::collector::Collector;
@@ -25,6 +27,8 @@ pub const RESEND: time::Duration = time::Duration::hours(24);
 #[derive(Debug, Clone)]
 pub struct UpdateWork {
     pub policy: Option<UpdatePolicy>,
+    /// 維護時段的排程安裝；與更新原則各自套用、各自回報
+    pub schedule: Option<UpdatePolicy>,
     pub server: Connection,
 }
 
@@ -41,6 +45,16 @@ pub struct UpdateWorker<C: Collector, H: WuHost> {
 /// 登錄檔操作的結果：(狀態, 說明)
 fn failed(what: &str, name: &str, e: &std::io::Error) -> (ApplyState, String) {
     (ApplyState::Error, format!("{what} {name} 失敗：{e}"))
+}
+
+/// 這一輪要回報的狀態與說明。讀取失敗只影響這一輪：不寫進 applied.state，下一輪不會因此整批重寫
+fn outcome(applied: &Applied, read_error: Option<&str>) -> (ApplyState, String) {
+    let state = match read_error {
+        Some(_) => ApplyState::Error,
+        None => applied.state.unwrap_or(ApplyState::Unmanaged),
+    };
+    let detail = read_error.unwrap_or(&applied.detail);
+    (state, detail.chars().take(MAX_DETAIL_LEN).collect())
 }
 
 impl<C: Collector, H: WuHost> UpdateWorker<C, H> {
@@ -79,23 +93,26 @@ impl<C: Collector, H: WuHost> UpdateWorker<C, H> {
         let before = self.state.clone();
         // 登錄檔操作很快但是同步的：放到 blocking 執行緒
         let host = self.host.clone();
-        let policy = w.policy.clone();
+        let (policy, plan) = (w.policy.clone(), w.schedule.clone());
         let mut applied = self.state.applied.clone();
+        let mut schedule = self.state.schedule.clone();
         let applied = tokio::task::spawn_blocking(move || {
             let read_error = apply(&*host, policy.as_ref(), &mut applied);
+            let schedule_error = apply(&*host, plan.as_ref(), &mut schedule);
             let reboot = host.reboot_pending();
-            (applied, reboot, read_error)
+            (applied, schedule, reboot, read_error, schedule_error)
         })
         .await;
-        let (reboot, read_error) = match applied {
-            Ok((a, reboot, read_error)) => {
+        let (reboot, read_error, schedule_error) = match applied {
+            Ok((a, s, reboot, read_error, schedule_error)) => {
                 // 寫完登錄檔立刻存檔：之後等 WMI 或回報時被中斷（服務停止、重開機），
                 // 下次仍記得自己寫過哪些值
-                if a != self.state.applied {
+                if a != self.state.applied || s != self.state.schedule {
                     self.state.applied = a;
+                    self.state.schedule = s;
                     self.save();
                 }
-                (reboot, read_error)
+                (reboot, read_error, schedule_error)
             }
             Err(e) => {
                 tracing::error!(error = %e, "update policy: registry task panicked");
@@ -107,21 +124,17 @@ impl<C: Collector, H: WuHost> UpdateWorker<C, H> {
             (true, None) => Some(now),
             (false, _) => None,
         };
+        let (state, detail) = outcome(&self.state.applied, read_error.as_deref());
+        let (plan_state, plan_detail) = outcome(&self.state.schedule, schedule_error.as_deref());
         let status = UpdateStatus {
             policy_id: self.state.applied.policy_id,
             revision: self.state.applied.revision,
-            // 讀取失敗只影響這一輪的回報：不寫進 applied.state，下一輪不會因此整批重寫
-            state: if read_error.is_some() {
-                ApplyState::Error
-            } else {
-                self.state.applied.state.unwrap_or(ApplyState::Unmanaged)
-            },
-            detail: read_error
-                .as_deref()
-                .unwrap_or(&self.state.applied.detail)
-                .chars()
-                .take(MAX_DETAIL_LEN)
-                .collect(),
+            state,
+            detail,
+            schedule: (plan_state != ApplyState::Unmanaged).then_some(ScheduleStatus {
+                state: plan_state,
+                detail: plan_detail,
+            }),
             reboot_pending: reboot,
             reboot_pending_since: self.state.reboot_pending_since,
             last_patch_date: self.last_patch_date(now).await,
@@ -187,7 +200,7 @@ impl<C: Collector, H: WuHost> UpdateWorker<C, H> {
 fn apply<H: WuHost>(
     host: &H,
     desired: Option<&UpdatePolicy>,
-    applied: &mut super::logic::Applied,
+    applied: &mut Applied,
 ) -> Option<String> {
     // 讀取失敗時當成「沒有值」讓決策繼續（不會因此刪或寫），這一輪回報錯誤而不是衝突
     let read_error: std::cell::RefCell<Option<String>> = Default::default();

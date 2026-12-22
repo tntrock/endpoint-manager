@@ -54,6 +54,11 @@ pub struct ListRow {
     pub deploy: bool,
     pub give_up: Option<i32>,
     pub auto_reboot: bool,
+    pub updates: bool,
+    /// 更新原則設有期限的群組：超過期限後 Windows 不理會排程
+    pub deadline_groups: Option<String>,
+    /// 排程衝突或寫入失敗的裝置
+    pub schedule_problems: i64,
     pub devices: i64,
     /// 還不認得維護時段的舊版 Agent
     pub old_agents: i64,
@@ -76,6 +81,9 @@ type ListDbRow = (
     i64,
     i64,
     bool,
+    bool,
+    Option<String>,
+    i64,
 );
 
 fn parse_rules(json: &str) -> Vec<Rule> {
@@ -94,14 +102,25 @@ pub async fn list(
         "SELECT w.id, w.name, w.rules::text, w.applies_deploy, w.give_up_days, \
                 string_agg(g.name, '、' ORDER BY g.name), \
                 coalesce(sum(c.devices), 0)::bigint, coalesce(sum(c.old), 0)::bigint, \
-                w.auto_reboot \
+                w.auto_reboot, w.applies_updates, \
+                string_agg(g.name, '、' ORDER BY g.name) \
+                  FILTER (WHERE w.applies_updates AND dl.group_id IS NOT NULL), \
+                CASE WHEN w.applies_updates THEN coalesce(sum(c.problems), 0) ELSE 0 END::bigint \
          FROM maintenance_windows w \
          JOIN maintenance_window_groups x ON x.window_id = w.id \
          JOIN device_groups g ON g.id = x.group_id \
          LEFT JOIN (SELECT group_id, count(*) AS devices, \
-                           count(*) FILTER (WHERE utc_offset_minutes IS NULL) AS old \
-                    FROM devices WHERE status = 'active' GROUP BY group_id) c \
+                           count(*) FILTER (WHERE utc_offset_minutes IS NULL) AS old, \
+                           count(*) FILTER (WHERE u.schedule_state IN ('conflict', 'error')) \
+                             AS problems \
+                    FROM devices v LEFT JOIN update_policy_status u ON u.device_id = v.id \
+                    WHERE status = 'active' GROUP BY group_id) c \
            ON c.group_id = g.id \
+         LEFT JOIN (SELECT pg.group_id FROM update_policy_groups pg \
+                    JOIN update_policies p ON p.id = pg.policy_id \
+                    WHERE jsonb_typeof(p.settings->'quality_deadline') = 'object' \
+                       OR jsonb_typeof(p.settings->'feature_deadline') = 'object') dl \
+           ON dl.group_id = g.id \
          WHERE $1::bool OR g.id = ANY($2::bigint[]) \
          GROUP BY w.id ORDER BY lower(w.name), w.id",
     )
@@ -115,7 +134,20 @@ pub async fn list(
         rows: rows
             .into_iter()
             .map(
-                |(id, name, rules, deploy, give_up, groups, devices, old_agents, auto_reboot)| {
+                |(
+                    id,
+                    name,
+                    rules,
+                    deploy,
+                    give_up,
+                    groups,
+                    devices,
+                    old_agents,
+                    auto_reboot,
+                    updates,
+                    deadline_groups,
+                    schedule_problems,
+                )| {
                     let rules = parse_rules(&rules);
                     ListRow {
                         id,
@@ -126,6 +158,9 @@ pub async fn list(
                         deploy,
                         give_up,
                         auto_reboot,
+                        updates,
+                        deadline_groups,
+                        schedule_problems,
                         devices,
                         old_agents,
                     }
@@ -232,6 +267,7 @@ pub struct FormFields {
     pub deploy: bool,
     pub give_up_days: String,
     pub auto_reboot: bool,
+    pub updates: bool,
     /// 編輯表單開啟時的 revision（同時編輯時後送出的回 409）
     pub revision: String,
 }
@@ -252,6 +288,7 @@ fn parse_form(raw: &[u8]) -> (Submitted, FormFields) {
         deploy: false,
         give_up_days: String::new(),
         auto_reboot: false,
+        updates: false,
         revision: String::new(),
     };
     for (k, v) in form_urlencoded::parse(raw) {
@@ -262,6 +299,7 @@ fn parse_form(raw: &[u8]) -> (Submitted, FormFields) {
             "name" => f.name = v,
             "groups" => f.groups.extend(v.parse::<i64>().ok()),
             "deploy" => f.deploy = v == "1",
+            "updates" => f.updates = v == "1",
             "auto_reboot" => f.auto_reboot = v == "1",
             "give_up_days" => f.give_up_days = v,
             "revision" => f.revision = v,
@@ -311,6 +349,7 @@ impl FormFields {
                 Some(give_up.parse().map_err(|_| "等待天數必須是 7–90 天")?)
             },
             auto_reboot: self.auto_reboot,
+            applies_updates: self.updates,
             groups: self.groups.clone(),
         })
     }
@@ -371,6 +410,7 @@ pub async fn new_form(
         deploy: true,
         give_up_days: String::new(),
         auto_reboot: false,
+        updates: false,
         revision: String::new(),
     };
     let page = form_page(&st, &s, None, f, false, None)
@@ -450,21 +490,24 @@ pub async fn update(
     save(&st, &s, Some(id), &raw).await
 }
 
+type EditDbRow = (String, String, bool, Option<i32>, i32, bool, bool);
+
 pub async fn edit_form(
     State(st): State<AppState>,
     AdminSession(s): AdminSession,
     Path(id): Path<i64>,
 ) -> Result<Response, Response> {
     platform(&s)?;
-    let row: Option<(String, String, bool, Option<i32>, i32, bool)> = sqlx::query_as(
-        "SELECT name, rules::text, applies_deploy, give_up_days, revision, auto_reboot \
+    let row: Option<EditDbRow> = sqlx::query_as(
+        "SELECT name, rules::text, applies_deploy, give_up_days, revision, auto_reboot, \
+                applies_updates \
          FROM maintenance_windows WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(&st.pool)
     .await
     .map_err(db_error)?;
-    let Some((name, rules, deploy, give_up, revision, auto_reboot)) = row else {
+    let Some((name, rules, deploy, give_up, revision, auto_reboot, updates)) = row else {
         return Err(not_found());
     };
     let groups: Vec<i64> =
@@ -483,6 +526,7 @@ pub async fn edit_form(
         deploy,
         give_up_days: give_up.map(|d| d.to_string()).unwrap_or_default(),
         auto_reboot,
+        updates,
         revision: revision.to_string(),
     };
     let page = form_page(&st, &s, Some(id), f, false, None)

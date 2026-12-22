@@ -333,6 +333,7 @@ mod tests {
                     deploy: true,
                     give_up_days: None,
                     auto_reboot: true,
+                    update_schedule: None,
                 },
             }
         }

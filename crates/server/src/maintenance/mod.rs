@@ -4,12 +4,14 @@
 //! 舊版 Agent（沒回報時區差）與「等到維護時段再執行」的遠端指令由伺服器把關。
 
 pub mod admin;
+pub mod schedule;
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 
 use protocol::maintenance::{LAST, Maintenance, Repeat, Rule, current_end, is_open, upcoming};
+use protocol::update::UpdatePolicy;
 use sqlx::PgPool;
 use time::{OffsetDateTime, PrimitiveDateTime, UtcOffset};
 
@@ -138,13 +140,16 @@ pub fn next_text(rules: &[Rule], local: PrimitiveDateTime) -> String {
     }
 }
 
+type WindowDbRow = (i64, String, String, bool, Option<i32>, bool, bool, i32);
+
 pub async fn load(pool: &PgPool) -> Result<WindowSet, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let generation: i64 = sqlx::query_scalar(WindowSet::GENERATION_SQL)
         .fetch_one(&mut *tx)
         .await?;
-    let rows: Vec<(i64, String, String, bool, Option<i32>, bool)> = sqlx::query_as(
-        "SELECT id, name, rules::text, applies_deploy, give_up_days, auto_reboot \
+    let rows: Vec<WindowDbRow> = sqlx::query_as(
+        "SELECT id, name, rules::text, applies_deploy, give_up_days, auto_reboot, \
+                applies_updates, revision \
          FROM maintenance_windows",
     )
     .fetch_all(&mut *tx)
@@ -156,15 +161,27 @@ pub async fn load(pool: &PgPool) -> Result<WindowSet, sqlx::Error> {
     tx.commit().await?;
     let windows: HashMap<i64, Arc<Window>> = rows
         .into_iter()
-        .map(|(id, name, rules, deploy, give_up, auto_reboot)| {
-            let spec = Maintenance {
-                rules: parse_rules(id, &rules),
-                deploy,
-                auto_reboot,
-                give_up_days: give_up.and_then(|d| u32::try_from(d).ok()),
-            };
-            (id, Arc::new(Window { id, name, spec }))
-        })
+        .map(
+            |(id, name, rules, deploy, give_up, auto_reboot, updates, revision)| {
+                let rules = parse_rules(id, &rules);
+                let update_schedule = updates
+                    .then(|| schedule::values(&rules).ok())
+                    .flatten()
+                    .map(|values| UpdatePolicy {
+                        id,
+                        revision,
+                        values,
+                    });
+                let spec = Maintenance {
+                    rules,
+                    update_schedule,
+                    deploy,
+                    auto_reboot,
+                    give_up_days: give_up.and_then(|d| u32::try_from(d).ok()),
+                };
+                (id, Arc::new(Window { id, name, spec }))
+            },
+        )
         .collect();
     Ok(WindowSet {
         generation,

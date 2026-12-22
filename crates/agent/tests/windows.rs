@@ -479,6 +479,13 @@ fn registry_host_round_trip() {
     h.delete("DeferQualityUpdates").unwrap();
     h.delete("DeferQualityUpdates").unwrap();
     assert_eq!(h.read("DeferQualityUpdates").unwrap(), None);
+    // 排程安裝的值寫在 AU 子機碼
+    h.write("AUOptions", &PolicyData::Dword(4)).unwrap();
+    assert_eq!(h.read("AUOptions").unwrap(), Some(PolicyData::Dword(4)));
+    let au = key.open_subkey("AU").unwrap();
+    assert_eq!(au.get_value::<u32, _>("AUOptions").unwrap(), 4);
+    h.delete("AUOptions").unwrap();
+    assert_eq!(h.read("AUOptions").unwrap(), None);
     let _ = h.reboot_pending();
     RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey_with_flags(parent, winreg::enums::KEY_ALL_ACCESS)
