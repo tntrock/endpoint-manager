@@ -99,6 +99,8 @@ pub struct Agent<C: Collector> {
     journal: Arc<Mutex<Journal>>,
     /// 連線品質計數，所有連到中央的工作共用
     link: Arc<LinkCounters>,
+    /// TLS 工作階段，所有連線共用
+    tls: Arc<crate::tls::TlsSessions>,
     /// 上次報到時伺服器指定的請求逾時
     request_timeout: Duration,
     /// 伺服器在上一次報到回應中表明接受事件
@@ -171,6 +173,7 @@ impl<C: Collector> Agent<C> {
             server_sections: vec![],
             journal: Arc::new(Mutex::new(Journal::open(dir))),
             link: Arc::default(),
+            tls: Arc::default(),
             request_timeout: crate::client::REQUEST_TIMEOUT,
             server_supports_events: false,
             push: Default::default(),
@@ -318,6 +321,7 @@ impl<C: Collector> Agent<C> {
             root_pem: self.root_pem.clone(),
             identity_pem: self.state.identity_pem(),
             link: Some(self.link.clone()),
+            tls: self.tls.clone(),
             timeout: self.request_timeout,
         }
     }
@@ -736,6 +740,7 @@ mod tests {
             root_pem: "r".into(),
             identity_pem: Some("SECRET".into()),
             link: None,
+            tls: Default::default(),
             timeout: crate::client::REQUEST_TIMEOUT,
         };
         assert!(!format!("{server:?}").contains("SECRET"), "私鑰不能進記錄");

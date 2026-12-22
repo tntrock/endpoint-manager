@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use crate::link::{LinkCounters, Outcome};
+use crate::tls::TlsSessions;
 
 pub const REQUEST_TIMEOUT: Duration =
     Duration::from_secs(protocol::MIN_REQUEST_TIMEOUT_SECS as u64);
@@ -111,6 +112,8 @@ pub struct Connection {
     pub identity_pem: Option<String>,
     /// 連線品質計數；連到分點快取時沒有（只統計到中央的線路）
     pub link: Option<Arc<LinkCounters>>,
+    /// 共用的 TLS 工作階段
+    pub tls: Arc<TlsSessions>,
     /// 一般請求的逾時：預設 [`REQUEST_TIMEOUT`]，據點可以放寬
     pub timeout: Duration,
 }
@@ -129,8 +132,8 @@ impl Connection {
     pub fn client(&self) -> anyhow::Result<ServerClient> {
         let mut c = ServerClient::with_timeout(
             &self.url,
-            &self.root_pem,
-            self.identity_pem.clone(),
+            self.tls
+                .config(&self.root_pem, self.identity_pem.as_deref())?,
             self.timeout,
         )?;
         c.link = self.link.clone();
@@ -199,27 +202,26 @@ fn answered(status: StatusCode, took: Option<Duration>) -> Outcome {
 }
 
 impl ServerClient {
+    /// 不與其他用戶端共用 TLS 工作階段；Agent 用 [`Connection::client`]
     pub fn new(base: &str, root_pem: &str, identity_pem: Option<String>) -> anyhow::Result<Self> {
-        Self::with_timeout(base, root_pem, identity_pem, REQUEST_TIMEOUT)
+        let tls = TlsSessions::default().config(root_pem, identity_pem.as_deref())?;
+        Self::with_timeout(base, tls, REQUEST_TIMEOUT)
     }
 
     fn with_timeout(
         base: &str,
-        root_pem: &str,
-        identity_pem: Option<String>,
+        tls: rustls::ClientConfig,
         timeout: Duration,
     ) -> anyhow::Result<Self> {
-        let mut b = reqwest::Client::builder()
-            .tls_certs_only([reqwest::Certificate::from_pem(root_pem.as_bytes())?])
+        let http = reqwest::Client::builder()
+            .tls_backend_preconfigured(tls)
             .http1_only()
             .timeout(timeout)
             .connect_timeout(CONNECT_TIMEOUT)
-            .user_agent(concat!("endpoint-agent/", env!("CARGO_PKG_VERSION")));
-        if let Some(pem) = identity_pem {
-            b = b.identity(reqwest::Identity::from_pem(pem.as_bytes())?);
-        }
+            .user_agent(concat!("endpoint-agent/", env!("CARGO_PKG_VERSION")))
+            .build()?;
         Ok(Self {
-            http: b.build()?,
+            http,
             base: base.trim_end_matches('/').to_string(),
             link: None,
         })

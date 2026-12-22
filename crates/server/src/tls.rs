@@ -21,6 +21,7 @@ use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt;
 
 use crate::netio::Counted;
+use crate::tls_sessions::SessionStore;
 use crate::traffic::{ConnTraffic, Traffic};
 
 /// 連線層的防護：未帶憑證的連線也能進來（/v1/enroll），所以必須限制資源。
@@ -80,6 +81,10 @@ pub fn server_config(ca_dir: &Path) -> anyhow::Result<Arc<ServerConfig>> {
         .with_client_cert_verifier(verifier)
         .with_single_cert(certs, key)?;
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    // 恢復的連線不會重新驗證憑證鏈；撤銷與到期由每個請求以指紋查資料庫把關
+    cfg.session_storage = Arc::new(SessionStore::default());
+    // Agent 每次連線用掉一張、換回一張，多發的不會用到
+    cfg.send_tls13_tickets = 1;
     Ok(Arc::new(cfg))
 }
 

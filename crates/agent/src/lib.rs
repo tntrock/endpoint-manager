@@ -26,6 +26,7 @@ pub mod serde_util;
 pub mod shares;
 pub mod software;
 pub mod state;
+pub mod tls;
 pub mod updates;
 pub mod vms;
 #[cfg(windows)]
