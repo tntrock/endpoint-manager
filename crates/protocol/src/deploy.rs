@@ -69,6 +69,9 @@ pub struct Assignment {
     pub revision: i32,
     pub action: DeployAction,
     pub package: PackageSpec,
+    /// 緊急派送：不等維護時段
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ignore_maintenance: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +138,7 @@ mod tests {
         Assignment {
             deployment_id: id,
             revision: 1,
+            ignore_maintenance: false,
             action: DeployAction::Install,
             package: PackageSpec {
                 id: 7,

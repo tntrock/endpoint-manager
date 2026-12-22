@@ -56,6 +56,7 @@ pub fn dep_input(package_id: i64, pilot: Option<i64>) -> DeploymentInput {
         pilot_group_id: pilot,
         max_failure_pct: 10,
         min_samples: 20,
+        ignore_maintenance: false,
     }
 }
 
@@ -344,6 +345,7 @@ async fn deployment_input_validation(pool: PgPool) {
         },
         DeploymentInput {
             min_samples: 0,
+            ignore_maintenance: false,
             ..dep_input(exe, None)
         },
         DeploymentInput {
@@ -396,6 +398,7 @@ async fn checkin(s: &TestServer, a: &common::TestAgent) -> protocol::CheckinResp
         .post(s.url("/v1/checkin"))
         .json(&protocol::CheckinRequest {
             link: None,
+            utc_offset_minutes: None,
             os_family: None,
             signing_keys: vec![],
             journal_id: None,
@@ -610,6 +613,7 @@ async fn results_are_recorded_and_failures_auto_pause(pool: PgPool) {
             include: vec![tp],
             max_failure_pct: 40,
             min_samples: 3,
+            ignore_maintenance: false,
             ..dep_input(pkg, None)
         },
         "admin",
@@ -691,6 +695,7 @@ async fn concurrent_failure_reports_do_not_deadlock(pool: PgPool) {
         &s.pool,
         &DeploymentInput {
             min_samples: 100,
+            ignore_maintenance: false,
             ..dep_input(pkg, None)
         },
         "admin",

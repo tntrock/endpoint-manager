@@ -20,6 +20,10 @@ pub struct HotFields {
     pub section_errors: serde_json::Value,
     /// 這次下發的報到間隔：離線依每台自己的間隔判斷
     pub checkin_secs: i32,
+    /// Agent 回報的時區差（分鐘）；None：舊版 Agent，不認得維護時段
+    pub utc_offset: Option<i32>,
+    /// 這次報到時在所屬群組的維護時段內
+    pub in_window: bool,
 }
 
 #[derive(Default)]
@@ -109,6 +113,7 @@ async fn write_rows(pool: &PgPool, rows: &[(Uuid, HotFields)]) -> Result<(), sql
     // 每列一個以逗號串接的字串：UNNEST 不能展開長度不同的二維陣列
     let mut intervals = Vec::with_capacity(rows.len());
     let mut all_ips = Vec::with_capacity(rows.len());
+    let (mut offsets, mut windows) = (vec![], vec![]);
     for (id, h) in rows {
         ids.push(*id);
         seen.push(h.seen_at);
@@ -119,14 +124,18 @@ async fn write_rows(pool: &PgPool, rows: &[(Uuid, HotFields)]) -> Result<(), sql
         vers.push(h.agent_version.as_str());
         errs.push(h.section_errors.to_string());
         intervals.push(h.checkin_secs);
+        offsets.push(h.utc_offset);
+        windows.push(h.in_window);
     }
     sqlx::query(
         "UPDATE devices d SET last_seen_at = v.seen, last_ip = v.ip, logged_on_user = v.usr, \
                 boot_time = v.boot, agent_version = v.ver, section_errors = v.errs::jsonb, \
-                ips = string_to_array(v.ips, ',')::inet[], checkin_secs = v.interval \
+                ips = string_to_array(v.ips, ',')::inet[], checkin_secs = v.interval, \
+                utc_offset_minutes = v.utc_offset, \
+                last_window_at = CASE WHEN v.in_window THEN v.seen ELSE d.last_window_at END \
          FROM UNNEST($1::uuid[], $2::timestamptz[], $3::text[], $4::text[], $5::timestamptz[], \
-                     $6::text[], $7::text[], $8::text[], $9::int[]) \
-              AS v(id, seen, ip, usr, boot, ver, errs, ips, interval) \
+                     $6::text[], $7::text[], $8::text[], $9::int[], $10::int[], $11::bool[]) \
+              AS v(id, seen, ip, usr, boot, ver, errs, ips, interval, utc_offset, in_window) \
          WHERE d.id = v.id",
     )
     .bind(&ids)
@@ -138,6 +147,8 @@ async fn write_rows(pool: &PgPool, rows: &[(Uuid, HotFields)]) -> Result<(), sql
     .bind(&errs)
     .bind(&all_ips)
     .bind(&intervals)
+    .bind(&offsets)
+    .bind(&windows)
     .execute(pool)
     .await?;
     // 報到了：「Agent 沒報到但在網路上」結束
@@ -203,6 +214,8 @@ mod tests {
             Uuid::new_v4(),
             HotFields {
                 checkin_secs: 60,
+                utc_offset: None,
+                in_window: false,
                 seen_at: time::OffsetDateTime::now_utc(),
                 ip: None,
                 ips: vec![],

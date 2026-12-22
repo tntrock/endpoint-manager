@@ -96,6 +96,7 @@ fn connection(t: &Target, d: Option<&Device>) -> Connection {
 fn checkin_req(ip: &str, section_hashes: BTreeMap<Section, String>) -> CheckinRequest {
     CheckinRequest {
         link: None,
+        utc_offset_minutes: Some(480),
         os_family: None,
         signing_keys: vec![],
         journal_id: None,

@@ -93,6 +93,7 @@ async fn client_maps_status_codes(pool: PgPool) {
 
     let checkin = CheckinRequest {
         link: None,
+        utc_offset_minutes: None,
         os_family: None,
         signing_keys: vec![],
         journal_id: None,
@@ -1084,6 +1085,7 @@ mod deploy {
                 pilot_group_id: None,
                 max_failure_pct: 50,
                 min_samples: 100,
+                ignore_maintenance: false,
             },
             "admin",
         )
@@ -1097,6 +1099,7 @@ mod deploy {
         let r = c
             .checkin(&CheckinRequest {
                 link: None,
+                utc_offset_minutes: None,
                 os_family: None,
                 signing_keys: vec![],
                 journal_id: None,
@@ -1226,12 +1229,14 @@ mod deploy {
                 timeout: endpoint_agent::client::REQUEST_TIMEOUT,
             },
             package_source: None,
+            maintenance: None,
         }
     }
 
     async fn assignments(c: &ServerClient) -> Vec<protocol::deploy::Assignment> {
         c.checkin(&CheckinRequest {
             link: None,
+            utc_offset_minutes: None,
             os_family: None,
             signing_keys: vec![],
             journal_id: None,
@@ -1454,6 +1459,151 @@ mod deploy {
             .await;
         let at = |d: i64| worker.state().entries[&d].last_attempt.unwrap();
         assert!(at(d2) > at(d1), "{} vs {}", at(d1), at(d2));
+    }
+
+    use protocol::maintenance::{Maintenance, Repeat, Rule};
+    use time::macros::datetime;
+
+    /// 每週日 02:00–04:00
+    fn sundays(give_up_days: Option<u32>) -> Option<Maintenance> {
+        Some(Maintenance {
+            rules: vec![Rule {
+                repeat: Repeat::Week { days: vec![7] },
+                start: 120,
+                minutes: 120,
+            }],
+            deploy: true,
+            give_up_days,
+        })
+    }
+
+    type Clock = Arc<Mutex<time::PrimitiveDateTime>>;
+
+    /// 可以調整的當地時間；2026-12-22 是星期二
+    fn clocked(w: Worker<Fake, FakeRunner>) -> (Worker<Fake, FakeRunner>, Clock) {
+        let clock: Clock = Arc::new(Mutex::new(datetime!(2026-12-22 12:00)));
+        let c = clock.clone();
+        (w.with_local_clock(move || *c.lock().unwrap()), clock)
+    }
+
+    fn installers(e: &Env) -> usize {
+        std::fs::read_dir(e.dir.path().join("packages"))
+            .unwrap()
+            .flatten()
+            .filter(|x| x.path().extension().is_some_and(|x| x == "exe"))
+            .count()
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn waits_for_maintenance_window(pool: PgPool) {
+        let e = env(pool, 1).await;
+        let (_a, worker, runner, mut w, d) = setup(&e, 0, true).await;
+        w.maintenance = sundays(None);
+        let runs = || runner.runs.load(Ordering::SeqCst);
+        let (mut worker, clock) = clocked(worker);
+        // 時段外：只下載，不安裝、不回報、不算嘗試；醒來時間是下一個時段
+        let now = time::OffsetDateTime::now_utc();
+        let next = worker.pass_at(&w, now).await.unwrap();
+        let expect = now + (datetime!(2026-12-27 02:00) - datetime!(2026-12-22 12:00));
+        assert!((next - expect).abs() < time::Duration::minutes(1), "{next}");
+        assert_eq!((runs(), installers(&e)), (0, 1));
+        assert!(status(&e, d).await.is_none());
+        assert_eq!(worker.state().entries[&d].attempts, 0);
+
+        // 之後中央連不上也沒關係：重新啟動後沿用下載好的檔案
+        for f in std::fs::read_dir(&e.state.package_dir).unwrap().flatten() {
+            std::fs::remove_file(f.path()).unwrap();
+        }
+        drop(worker);
+        let fake = Fake {
+            software: runner.software.clone(),
+            ..Fake::new()
+        };
+        let worker = Worker::new(e.dir.path(), Arc::new(fake), runner.clone());
+        let (mut worker, restarted) = clocked(worker);
+        worker.pass(&w).await;
+        assert_eq!((runs(), installers(&e)), (0, 1));
+        assert_eq!(*clock.lock().unwrap(), datetime!(2026-12-22 12:00));
+        // 剩不到 15 分鐘不開始
+        *restarted.lock().unwrap() = datetime!(2026-12-27 03:50);
+        worker.pass(&w).await;
+        assert_eq!(runs(), 0);
+        *restarted.lock().unwrap() = datetime!(2026-12-27 03:40);
+        worker.pass(&w).await;
+        assert_eq!((runs(), installers(&e)), (1, 0));
+        assert_eq!(status(&e, d).await.unwrap().0, "succeeded");
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn urgent_deployment_and_unrelated_window_do_not_wait(pool: PgPool) {
+        let e = env(pool, 1).await;
+        let (_a, worker, runner, mut w, d) = setup(&e, 1, false).await;
+        let (mut worker, _clock) = clocked(worker);
+        w.maintenance = sundays(None);
+        w.assignments[0].ignore_maintenance = true;
+        worker.pass(&w).await;
+        assert_eq!(runner.runs.load(Ordering::SeqCst), 1);
+        // 時段不套用到派送
+        w.assignments[0].ignore_maintenance = false;
+        w.maintenance.as_mut().unwrap().deploy = false;
+        let later = time::OffsetDateTime::now_utc() + time::Duration::hours(25);
+        worker.pass_at(&w, later).await;
+        assert_eq!(worker.state().entries[&d].attempts, 2);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn gives_up_waiting_after_missed_windows(pool: PgPool) {
+        let e = env(pool, 1).await;
+        let (_a, worker, runner, mut w, _d) = setup(&e, 0, true).await;
+        let runs = || runner.runs.load(Ordering::SeqCst);
+        let (mut worker, clock) = clocked(worker);
+        w.maintenance = sundays(Some(7));
+        let start = time::OffsetDateTime::now_utc();
+        let mut at = async |days: i64| {
+            *clock.lock().unwrap() = datetime!(2026-12-22 12:00) + time::Duration::days(days);
+            worker.pass_at(&w, start + time::Duration::days(days)).await;
+        };
+        at(0).await;
+        at(6).await;
+        assert_eq!(runs(), 0, "錯過一次但還沒滿 7 天");
+        at(8).await;
+        assert_eq!(runs(), 1);
+        // 裝好之後又被移除：重新起算，不會因為之前等過就在時段外重裝
+        at(9).await;
+        runner.software.lock().unwrap().clear();
+        at(10).await;
+        assert_eq!(runs(), 1);
+    }
+
+    /// 每月一次、還沒遇到第一個時段：天數到了也繼續等
+    #[sqlx::test(migrations = false)]
+    async fn does_not_give_up_before_first_window(pool: PgPool) {
+        let e = env(pool, 1).await;
+        let (_a, worker, runner, mut w, _d) = setup(&e, 0, true).await;
+        let (mut worker, clock) = clocked(worker);
+        w.maintenance = sundays(Some(7));
+        w.maintenance.as_mut().unwrap().rules[0].repeat = Repeat::Month { nth: 3, day: 7 };
+        let start = time::OffsetDateTime::now_utc();
+        // 第 3 個星期日是 2027-01-17（26 天後）
+        for (days, runs) in [(0, 0), (20, 0), (27, 1)] {
+            *clock.lock().unwrap() = datetime!(2026-12-22 12:00) + time::Duration::days(days);
+            worker.pass_at(&w, start + time::Duration::days(days)).await;
+            assert_eq!(runner.runs.load(Ordering::SeqCst), runs, "第 {days} 天");
+        }
+    }
+
+    /// 撤銷派送後，等待中先下載的安裝檔要刪掉
+    #[sqlx::test(migrations = false)]
+    async fn unused_packages_are_removed(pool: PgPool) {
+        let e = env(pool, 1).await;
+        let (_a, worker, _runner, mut w, _d) = setup(&e, 0, true).await;
+        let (mut worker, _clock) = clocked(worker);
+        w.maintenance = sundays(None);
+        worker.pass(&w).await;
+        assert_eq!(installers(&e), 1);
+        w.assignments.clear();
+        worker.pass(&w).await;
+        assert_eq!(installers(&e), 0);
     }
 
     #[sqlx::test(migrations = false)]
@@ -2140,6 +2290,7 @@ mod deploy {
                 pilot_group_id: None,
                 max_failure_pct: 50,
                 min_samples: 100,
+                ignore_maintenance: false,
             },
             "admin",
         )
@@ -2632,6 +2783,7 @@ mod commands {
                 delay_minutes: None,
                 script_id,
                 expires_hours: 24,
+                wait_window: false,
             },
             &admin("admin"),
         )
@@ -2753,6 +2905,7 @@ mod commands {
                 delay_minutes: Some(0),
                 script_id: None,
                 expires_hours: 24,
+                wait_window: false,
             },
             &admin("admin"),
         )

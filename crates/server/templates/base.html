@@ -36,6 +36,7 @@
     <div class="nav-group">作業</div>
     {% call m::link(nav.section, "deployments", "/deployments", "deploy", "派送", "") %}{% endcall %}
     {% call m::link(nav.section, "commands", "/commands", "command", "遠端指令", "") %}{% endcall %}
+    {% call m::link(nav.section, "maintenance", "/maintenance", "clock", "維護時段", "") %}{% endcall %}
     {% if nav.platform %}{% call m::link(nav.section, "scripts", "/scripts", "script", "腳本", "") %}{% endcall %}{% endif %}
     {% if nav.manage %}
     <div class="nav-group">設定</div>

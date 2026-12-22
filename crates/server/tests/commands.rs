@@ -218,6 +218,7 @@ fn run(action: &str, target: Target) -> RunInput {
         delay_minutes: None,
         script_id: None,
         expires_hours: 24,
+        wait_window: false,
     }
 }
 
@@ -286,10 +287,12 @@ async fn create_runs_with_scope_and_validation(pool: PgPool) {
         },
         RunInput {
             expires_hours: 0,
+            wait_window: false,
             ..run("collect", Target::Group(f.tp))
         },
         RunInput {
             expires_hours: 721,
+            wait_window: false,
             ..run("collect", Target::Group(f.tp))
         },
         run("format", Target::Group(f.tp)),
@@ -438,6 +441,7 @@ async fn checkin(s: &TestServer, a: &common::TestAgent) -> protocol::CheckinResp
         .post(s.url("/v1/checkin"))
         .json(&protocol::CheckinRequest {
             link: None,
+            utc_offset_minutes: None,
             os_family: None,
             signing_keys: vec![],
             journal_id: None,
@@ -867,6 +871,7 @@ async fn errors_are_typed_and_scope_comes_first(pool: PgPool) {
         &RunInput {
             script_id: Some(99_999),
             expires_hours: 0,
+            wait_window: false,
             ..run("script", Target::Group(99_999))
         },
         &gary,
@@ -1274,7 +1279,7 @@ async fn pending_for_carries_language(pool: PgPool) {
     )
     .await
     .unwrap();
-    let cmds = endpoint_server::commands::api::pending_for(&s.pool, ids[2])
+    let cmds = endpoint_server::commands::api::pending_for(&s.pool, ids[2], false)
         .await
         .unwrap();
     assert_eq!(

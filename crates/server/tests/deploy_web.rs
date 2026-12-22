@@ -297,6 +297,7 @@ async fn device_tab_lists_deployments(pool: PgPool) {
             pilot_group_id: None,
             max_failure_pct: 10,
             min_samples: 20,
+            ignore_maintenance: false,
         },
         "admin",
     )
@@ -340,6 +341,7 @@ async fn stopped_pilot_counts_and_pilot_name_visibility(pool: PgPool) {
             pilot_group_id: Some(pilot),
             max_failure_pct: 50,
             min_samples: 100,
+            ignore_maintenance: false,
         },
         "admin",
     )
@@ -431,6 +433,7 @@ async fn retry_counts_only_current_revision(pool: PgPool) {
             pilot_group_id: None,
             max_failure_pct: 100,
             min_samples: 100,
+            ignore_maintenance: false,
         },
         "admin",
     )
@@ -519,6 +522,7 @@ async fn linux_devices_not_counted(pool: PgPool) {
             pilot_group_id: None,
             max_failure_pct: 10,
             min_samples: 20,
+            ignore_maintenance: false,
         },
         "admin",
     )

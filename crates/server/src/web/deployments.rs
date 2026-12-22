@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::auth::{AdminSession, Nav, Session, check_csrf, platform};
 use super::devices::{SelectOption, action_error, db_error, device_group_in_scope};
+use super::maintenance::WAITING;
 use super::sort::{self, Column, Sort};
 use super::{enc, fmt_time, not_found, render};
 use crate::AppState;
@@ -18,7 +19,7 @@ use crate::error::AppError;
 /// 裝置 v 是否為派送 d 的對象（範圍內、使用中），並限制在管理員的範圍（$1 全部、$2 群組）。
 /// 規則與報到指派（deploy::assign）相同：排除優先；試點階段只含試點群組；暫停時看暫停前的階段。
 /// 已停止的派送不再指派，只算已有結果的裝置（停止時的階段已不可考，也避免歷史派送拖慢清單）。
-const TARGET: &str = "v.status = 'active' AND v.os_family = 'windows' \
+pub(super) const TARGET: &str = "v.status = 'active' AND v.os_family = 'windows' \
      AND ($1::bool OR v.group_id = ANY($2::bigint[])) \
      AND NOT EXISTS (SELECT 1 FROM deployment_groups x WHERE x.deployment_id = d.id \
                      AND x.mode = 'exclude' AND x.group_id = v.group_id) \
@@ -49,6 +50,7 @@ pub fn status_label(status: &str) -> &'static str {
         "reboot_required" => "成功（待重開機）",
         "failed" => "失敗",
         "pending" => "等待中",
+        "window" => "等待維護時段",
         _ => "未知",
     }
 }
@@ -64,9 +66,16 @@ pub struct Counts {
     pub succeeded: i64,
     pub reboot: i64,
     pub failed: i64,
+    /// 等待維護時段（含在 [`Counts::pending`] 裡）
+    pub window: i64,
 }
 
 impl Counts {
+    /// 還沒回報，不含等待維護時段的
+    pub fn unreported(&self) -> i64 {
+        self.pending() - self.window
+    }
+
     pub fn pending(&self) -> i64 {
         self.targeted - self.compliant - self.succeeded - self.reboot - self.failed
     }
@@ -89,7 +98,19 @@ struct ListPage {
     rows: Vec<ListRow>,
 }
 
-type CountRow = (i64, String, String, String, String, i64, i64, i64, i64, i64);
+type CountRow = (
+    i64,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+);
 
 fn counts_sql(filter: &str) -> String {
     format!(
@@ -97,7 +118,8 @@ fn counts_sql(filter: &str) -> String {
            count(ds.device_id) FILTER (WHERE ds.status = 'compliant'), \
            count(ds.device_id) FILTER (WHERE ds.status = 'succeeded'), \
            count(ds.device_id) FILTER (WHERE ds.status = 'reboot_required'), \
-           count(ds.device_id) FILTER (WHERE ds.status = 'failed') \
+           count(ds.device_id) FILTER (WHERE ds.status = 'failed'), \
+           count(v.id) FILTER (WHERE {WAITING}) \
          FROM deployments d JOIN packages p ON p.id = d.package_id \
          LEFT JOIN devices v ON {TARGET} \
          LEFT JOIN deployment_status ds ON ds.deployment_id = d.id AND ds.device_id = v.id \
@@ -119,6 +141,7 @@ fn to_row(r: CountRow) -> ListRow {
             succeeded: r.7,
             reboot: r.8,
             failed: r.9,
+            window: r.10,
         },
     }
 }
@@ -194,6 +217,7 @@ struct FormPage {
     action: String,
     max_failure_pct: i32,
     min_samples: i32,
+    ignore_maintenance: bool,
     error: Option<String>,
 }
 
@@ -250,6 +274,7 @@ async fn form_page(
         action: i.action.clone(),
         max_failure_pct: i.max_failure_pct,
         min_samples: i.min_samples,
+        ignore_maintenance: i.ignore_maintenance,
         error,
     })
 }
@@ -264,6 +289,7 @@ fn empty_input() -> DeploymentInput {
         pilot_group_id: None,
         max_failure_pct: 10,
         min_samples: 20,
+        ignore_maintenance: false,
     }
 }
 
@@ -291,6 +317,7 @@ fn parse(raw: &[u8]) -> (String, DeploymentInput) {
             "include" => i.include.extend(v.parse::<i64>().ok()),
             "exclude" => i.exclude.extend(v.parse::<i64>().ok()),
             "pilot_group_id" => i.pilot_group_id = v.parse().ok(),
+            "ignore_maintenance" => i.ignore_maintenance = v == "1",
             "max_failure_pct" => i.max_failure_pct = v.trim().parse().unwrap_or(0),
             "min_samples" => i.min_samples = v.trim().parse().unwrap_or(0),
             _ => {}
@@ -367,6 +394,7 @@ struct DetailPage {
     revision: i32,
     max_failure_pct: i32,
     min_samples: i32,
+    ignore_maintenance: bool,
     counts: Counts,
     failures: Vec<(String, i64)>,
     filters: Vec<FilterLink>,
@@ -387,6 +415,7 @@ type HeaderRow = (
     i32,
     i32,
     i32,
+    bool,
 );
 type DeviceDbRow = (
     Uuid,
@@ -395,6 +424,7 @@ type DeviceDbRow = (
     Option<String>,
     Option<time::OffsetDateTime>,
     Option<String>,
+    bool,
     bool,
 );
 
@@ -406,14 +436,25 @@ pub async fn detail(
 ) -> Result<Response, AppError> {
     let head: Option<HeaderRow> = sqlx::query_as(
         "SELECT d.name, p.name || ' ' || p.version, d.action, d.stage, g.name, d.revision, \
-                d.max_failure_pct, d.min_samples \
+                d.max_failure_pct, d.min_samples, d.ignore_maintenance \
          FROM deployments d JOIN packages p ON p.id = d.package_id \
          LEFT JOIN device_groups g ON g.id = d.pilot_group_id WHERE d.id = $1",
     )
     .bind(id)
     .fetch_optional(&st.pool)
     .await?;
-    let Some((name, package, action, stage, pilot, revision, max_pct, min_samples)) = head else {
+    let Some((
+        name,
+        package,
+        action,
+        stage,
+        pilot,
+        revision,
+        max_pct,
+        min_samples,
+        ignore_maintenance,
+    )) = head
+    else {
         return Ok(not_found());
     };
     let counts: Option<CountRow> =
@@ -437,20 +478,25 @@ pub async fn detail(
     .fetch_all(&st.pool)
     .await?;
     let status = match q.status.as_str() {
-        s @ ("pending" | "compliant" | "succeeded" | "reboot_required" | "failed") => s,
+        s @ ("pending" | "window" | "compliant" | "succeeded" | "reboot_required" | "failed") => s,
         _ => "",
     };
     let page = q.page.clamp(0, super::devices::MAX_PAGE);
     let sort = Sort::parse(&q.sort, &DEVICE_COLS, ("hostname", false));
     let sort_param = sort.param(&DEVICE_COLS);
-    // 等待中＝範圍內但還沒有狀態列
+    // 等待中＝範圍內但還沒有這一輪的狀態列（等待維護時段的另外列）
+    let waiting = WAITING.replace(
+        "ds.device_id IS NULL",
+        "(ds.device_id IS NULL OR ds.revision < d.revision)",
+    );
     let rows: Vec<DeviceDbRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT v.id, v.hostname, ds.status, ds.message, ds.updated_at, ds.source, \
-                COALESCE(ds.revision < d.revision, false) \
+                COALESCE(ds.revision < d.revision, false), {waiting} \
          FROM deployments d JOIN devices v ON {TARGET} \
          LEFT JOIN deployment_status ds ON ds.deployment_id = d.id AND ds.device_id = v.id \
          WHERE d.id = $3 AND CASE $4::text WHEN '' THEN TRUE \
-           WHEN 'pending' THEN ds.device_id IS NULL OR ds.revision < d.revision \
+           WHEN 'pending' THEN (ds.device_id IS NULL OR ds.revision < d.revision) AND NOT {waiting} \
+           WHEN 'window' THEN {waiting} \
            ELSE ds.status = $4 AND ds.revision = d.revision END \
          ORDER BY {}, lower(v.hostname), v.id LIMIT $5 OFFSET $6",
         sort.order_by(&DEVICE_COLS)
@@ -473,7 +519,8 @@ pub async fn detail(
     };
     let filters = [
         ("", format!("全部：{}", counts.targeted)),
-        ("pending", format!("等待中：{}", counts.pending())),
+        ("pending", format!("等待中：{}", counts.unreported())),
+        ("window", format!("等待維護時段：{}", counts.window)),
         ("succeeded", format!("成功：{}", counts.succeeded)),
         ("reboot_required", format!("待重開機：{}", counts.reboot)),
         ("compliant", format!("已符合：{}", counts.compliant)),
@@ -499,32 +546,38 @@ pub async fn detail(
         revision,
         max_failure_pct: max_pct,
         min_samples,
+        ignore_maintenance,
         counts,
         failures,
         filters,
         devices: rows
             .into_iter()
             .take(DEVICE_PAGE as usize)
-            .map(|(vid, hostname, ds, msg, at, source, old)| DeviceRow {
-                id: vid.to_string(),
-                hostname,
-                // 「重試失敗」之前的結果：這一輪還沒回報
-                status: if old {
-                    format!(
-                        "等待中（上一輪：{}）",
-                        status_label(ds.as_deref().unwrap_or(""))
-                    )
-                } else {
-                    status_label(ds.as_deref().unwrap_or("pending")).to_string()
+            .map(
+                |(vid, hostname, ds, msg, at, source, old, window)| DeviceRow {
+                    id: vid.to_string(),
+                    hostname,
+                    // 「重試失敗」之前的結果：這一輪還沒回報
+                    status: if old {
+                        format!(
+                            "{}（上一輪：{}）",
+                            status_label(if window { "window" } else { "pending" }),
+                            status_label(ds.as_deref().unwrap_or(""))
+                        )
+                    } else if window {
+                        status_label("window").to_string()
+                    } else {
+                        status_label(ds.as_deref().unwrap_or("pending")).to_string()
+                    },
+                    message: msg.unwrap_or_default(),
+                    updated: fmt_time(&st, at),
+                    source: match source.as_deref() {
+                        Some("cache") => "快取",
+                        Some("central") => "中央",
+                        _ => "—",
+                    },
                 },
-                message: msg.unwrap_or_default(),
-                updated: fmt_time(&st, at),
-                source: match source.as_deref() {
-                    Some("cache") => "快取",
-                    Some("central") => "中央",
-                    _ => "—",
-                },
-            })
+            )
             .collect(),
         prev: (page > 0).then(|| url(status, &sort_param, page - 1)),
         next: more.then(|| url(status, &sort_param, page + 1)),
@@ -587,6 +640,7 @@ type TabDbRow = (
     Option<String>,
     Option<String>,
     Option<time::OffsetDateTime>,
+    bool,
 );
 
 /// 裝置頁的「派送」分頁（htmx 片段）：這台是對象的派送與狀態。範圍外的裝置回 404。
@@ -596,7 +650,7 @@ pub async fn device_tab(st: &AppState, s: &Session, device: Uuid) -> Result<Resp
     }
     let rows: Vec<TabDbRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT d.id, d.name, p.name || ' ' || p.version, d.action, d.stage, ds.status, \
-                ds.message, ds.updated_at \
+                ds.message, ds.updated_at, {WAITING} \
          FROM deployments d JOIN packages p ON p.id = d.package_id \
          JOIN devices v ON v.id = $3 AND {TARGET} \
          LEFT JOIN deployment_status ds ON ds.deployment_id = d.id AND ds.device_id = v.id \
@@ -611,13 +665,17 @@ pub async fn device_tab(st: &AppState, s: &Session, device: Uuid) -> Result<Resp
         rows: rows
             .into_iter()
             .map(
-                |(id, name, package, action, stage, status, msg, at)| TabRow {
+                |(id, name, package, action, stage, status, msg, at, window)| TabRow {
                     id,
                     name,
                     package,
                     action: action_label(&action),
                     stage: stage_label(&stage),
-                    status: status_label(status.as_deref().unwrap_or("pending")),
+                    status: status_label(status.as_deref().unwrap_or(if window {
+                        "window"
+                    } else {
+                        "pending"
+                    })),
                     message: msg.unwrap_or_default(),
                     updated: fmt_time(st, at),
                 },

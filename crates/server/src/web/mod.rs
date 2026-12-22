@@ -21,6 +21,7 @@ pub mod images;
 pub mod integrity;
 pub mod local_users;
 pub mod login;
+pub mod maintenance;
 pub mod mfa;
 pub mod netdevices;
 pub mod network;
@@ -289,6 +290,17 @@ pub fn web_router(state: AppState) -> Router {
             get(updates::edit_form).post(updates::update),
         )
         .route("/updates/{id}/{action}", post(updates::act))
+        .route(
+            "/maintenance",
+            get(maintenance::list).post(maintenance::create),
+        )
+        .route("/maintenance/new", get(maintenance::new_form))
+        .route("/maintenance/preview", post(maintenance::preview))
+        .route(
+            "/maintenance/{id}/edit",
+            get(maintenance::edit_form).post(maintenance::update),
+        )
+        .route("/maintenance/{id}/delete", post(maintenance::delete))
         .route("/commands", get(commands::list).post(commands::create))
         .route("/commands/{id}", get(commands::detail))
         .route("/commands/{id}/cancel", post(commands::cancel))

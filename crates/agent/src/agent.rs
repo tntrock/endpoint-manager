@@ -493,6 +493,7 @@ impl<C: Collector> Agent<C> {
             journal_id,
             events,
             link: self.link.snapshot(),
+            utc_offset_minutes: Some(crate::localtime::offset_minutes()),
         };
         let resp = match client.checkin(&req).await {
             Ok(r) => r,
@@ -538,17 +539,23 @@ impl<C: Collector> Agent<C> {
             None => false,
         };
         if let Some(tx) = &self.deploy_tx {
-            // 伺服器沒有 deployments_hash（舊版）：停止派送。只在指派或下載來源變動時喚醒 worker，
+            // 伺服器沒有 deployments_hash（舊版）：停止派送。只在指派、下載來源或維護時段變動時喚醒 worker，
             // 連線資訊（憑證可能已更新）則每次都更新
             let work = resp.deployments_hash.as_ref().map(|_| Work {
                 assignments: resp.deployments.clone(),
                 server: server.clone(),
                 package_source: resp.package_source.clone(),
+                maintenance: resp.maintenance.clone(),
             });
             tx.send_if_modified(|cur| {
                 let key = |w: &Option<Work>| {
-                    w.as_ref()
-                        .map(|w| (w.assignments.clone(), w.package_source.clone()))
+                    w.as_ref().map(|w| {
+                        (
+                            w.assignments.clone(),
+                            w.package_source.clone(),
+                            w.maintenance.clone(),
+                        )
+                    })
                 };
                 let changed = key(cur) != key(&work);
                 *cur = work;

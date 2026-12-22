@@ -18,6 +18,7 @@
   <tr><th>套件</th><td>{{ package }}（{{ action }}）</td></tr>
   <tr><th>狀態</th><td>{{ stage_label }}{% if let Some(p) = pilot %}（試點群組：{{ p }}）{% endif %}</td></tr>
   <tr><th>自動暫停</th><td>失敗率超過 {{ max_failure_pct }}%（至少 {{ min_samples }} 台有結果）</td></tr>
+  <tr><th>維護時段</th><td>{% if ignore_maintenance %}<span class="tag warn">緊急派送</span> 不等維護時段{% else %}有設定維護時段的群組，時段內才安裝{% endif %}</td></tr>
   <tr><th>重試輪次</th><td>{{ revision }}</td></tr>
 </table>
 {% if stage == "paused" && counts.failed > 0 %}

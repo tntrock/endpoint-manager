@@ -26,6 +26,8 @@ pub struct Active {
     pub include: Vec<i64>,
     pub exclude: Vec<i64>,
     pub package: PackageSpec,
+    /// 緊急派送：不等維護時段
+    pub ignore_maintenance: bool,
 }
 
 impl Active {
@@ -48,6 +50,7 @@ impl Active {
             revision: self.revision,
             action: self.action,
             package: self.package.clone(),
+            ignore_maintenance: self.ignore_maintenance,
         }
     }
 }
@@ -94,6 +97,7 @@ struct DeployRow {
     detect_publisher: Option<String>,
     detect_min_version: Option<String>,
     signature: Option<String>,
+    ignore_maintenance: bool,
 }
 
 pub async fn load(pool: &PgPool) -> Result<DeploySet, sqlx::Error> {
@@ -105,7 +109,7 @@ pub async fn load(pool: &PgPool) -> Result<DeploySet, sqlx::Error> {
         "SELECT d.id, d.revision, d.action, d.stage, d.paused_from, d.pilot_group_id, \
                 p.id AS package_id, p.kind, p.sha256, p.size, p.file_name, p.install_args, p.uninstall_args, \
                 p.msi_product_code, p.success_codes, p.detect_name, p.detect_publisher, \
-                p.detect_min_version, p.signature \
+                p.detect_min_version, p.signature, d.ignore_maintenance \
          FROM deployments d JOIN packages p ON p.id = d.package_id \
          WHERE d.stage <> 'stopped' ORDER BY d.id",
     )
@@ -154,6 +158,7 @@ pub async fn load(pool: &PgPool) -> Result<DeploySet, sqlx::Error> {
                 },
                 paused: stage == "paused",
                 pilot_group,
+                ignore_maintenance: r.ignore_maintenance,
                 include: of("include"),
                 exclude: of("exclude"),
                 package: PackageSpec {
@@ -218,6 +223,7 @@ mod tests {
             pilot_group: Some(9),
             include,
             exclude,
+            ignore_maintenance: false,
             package: PackageSpec {
                 id: 1,
                 kind: PackageKind::Exe,

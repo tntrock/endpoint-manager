@@ -40,6 +40,7 @@
   <tr><th>網域</th><td>{{ d.domain }}</td><th>作業系統</th><td>{{ d.os }}（{{ d.build }}）</td></tr>
   <tr><th>使用者</th><td>{{ d.user }}</td><th>IP</th><td>{{ d.ip }}</td></tr>
   <tr><th>據點（依最後回報的 IP）</th><td>{{ d.site }}</td><th>快取</th><td>{{ d.cache }}</td></tr>
+  {% if let Some(w) = d.maintenance %}<tr><th>維護時段</th><td colspan="3">{{ w.name }}：{{ w.next }}{% if !w.waiting.is_empty() %} <span class="tag info">等待中：{{ w.waiting }}</span>{% endif %}{% if w.old_agent %}<span class="faint">舊版 Agent：時間以伺服器的時區計算，由伺服器在時段內下發</span>{% endif %}</td></tr>{% endif %}
   <tr><th>廠牌／型號</th><td>{{ d.model }}</td><th>CPU</th><td>{{ d.cpu }}</td></tr>
   <tr><th>記憶體</th><td>{{ d.ram }}</td><th>BIOS 序號</th><td>{{ d.serial }}</td></tr>
   <tr><th>執行環境</th><td colspan="3">{% if d.runs_in.is_empty() %}<span class="faint">Agent 尚未回報</span>{% else %}{{ d.runs_in }}{% if !d.runs_in_hint.is_empty() %}<span class="help">{{ d.runs_in_hint }}</span>{% endif %}{% endif %}</td></tr>

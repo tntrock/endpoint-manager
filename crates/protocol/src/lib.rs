@@ -3,6 +3,7 @@
 pub mod branch;
 pub mod command;
 pub mod deploy;
+pub mod maintenance;
 pub mod matcher;
 pub mod netdev;
 pub mod regpath;
@@ -194,6 +195,10 @@ pub struct CheckinRequest {
     /// 上次成功報到以來的連線品質（據點流量規格 §5）。舊版 Agent 沒有，舊版伺服器會忽略
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<LinkStats>,
+    /// 端點當地時間與 UTC 的差（分鐘）。有這個欄位代表 Agent 認得維護時段
+    /// （[`CheckinResponse::maintenance`]）；舊版 Agent 沒有，由伺服器把關
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utc_offset_minutes: Option<i32>,
 }
 
 /// 上次成功報到以來，向中央送出的請求結果
@@ -406,6 +411,9 @@ pub struct CheckinResponse {
     /// [`MIN_REQUEST_TIMEOUT_SECS`]–[`MAX_REQUEST_TIMEOUT_SECS`]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_timeout_secs: Option<u32>,
+    /// 這台的維護時段；沒有代表隨時可以執行
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance: Option<maintenance::Maintenance>,
 }
 
 /// Agent 一般請求逾時的範圍；下限也是預設值
@@ -1402,6 +1410,7 @@ mod tests {
     fn checkin(os_family: Option<OsFamily>) -> CheckinRequest {
         CheckinRequest {
             link: None,
+            utc_offset_minutes: None,
             schema_version: SCHEMA_VERSION,
             agent_version: "1".into(),
             boot_time: OffsetDateTime::UNIX_EPOCH,

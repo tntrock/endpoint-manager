@@ -15,6 +15,7 @@ pub mod link;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod linux_parse;
+pub mod localtime;
 pub mod netwatch;
 pub mod network;
 pub mod oslog;

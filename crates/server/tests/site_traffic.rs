@@ -71,6 +71,7 @@ fn client(s: &TestServer, a: Option<&TestAgent>, addr: SocketAddr) -> reqwest::C
 fn checkin_body(ip: Option<&str>) -> protocol::CheckinRequest {
     protocol::CheckinRequest {
         link: None,
+        utc_offset_minutes: None,
         os_family: None,
         signing_keys: vec![],
         journal_id: None,

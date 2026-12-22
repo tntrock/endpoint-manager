@@ -247,6 +247,7 @@ mod tests {
             deployment_id: 1,
             revision,
             action,
+            ignore_maintenance: false,
             package: spec(PackageKind::Exe),
         }
     }

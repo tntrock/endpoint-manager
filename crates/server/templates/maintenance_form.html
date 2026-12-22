@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block content %}
+<div class="page-head"><div><div class="crumb"><a href="/maintenance">維護時段</a> ／ {% if id.is_some() %}編輯{% else %}建立{% endif %}</div><h1>{% if id.is_some() %}編輯維護時段{% else %}建立維護時段{% endif %}</h1></div></div>
+{% if let Some(e) = error %}<div class="notice error">{{ e }}</div>{% endif %}
+<form class="card" method="post" action="{% if let Some(i) = id %}/maintenance/{{ i }}/edit{% else %}/maintenance{% endif %}">
+  <input type="hidden" name="csrf" value="{{ nav.csrf }}">
+  {# 按 Enter 觸發的是第一個送出按鈕：要是儲存，不是「再加一條時間」 #}
+  <button type="submit" hidden aria-hidden="true" tabindex="-1"></button>
+  {% if id.is_some() %}<input type="hidden" name="revision" value="{{ f.revision }}">{% endif %}
+  <label class="field">名稱 <input name="name" value="{{ f.name }}" required maxlength="100" size="40"></label>
+  <fieldset><legend>套用群組（一個群組只能屬於一個維護時段）</legend>
+    <p class="checks">{% for g in groups %}<label><input type="checkbox" name="groups" value="{{ g.value }}" {% if g.selected %}checked{% endif %}> {{ g.label }}</label> {% endfor %}</p>
+  </fieldset>
+  <fieldset><legend>時間（裝置當地時間）</legend>
+    {% for r in f.rules %}{% let i = loop.index0 %}
+    <div class="row mw-rule">
+      <label class="field">重複 <select name="r{{ i }}_kind"><option value="week" {% if r.kind == "week" %}selected{% endif %}>每週</option><option value="month" {% if r.kind == "month" %}selected{% endif %}>每月</option><option value="">刪除這條</option></select></label>
+      <span class="checks mw-week">{% for d in weekdays %}<label><input type="checkbox" name="r{{ i }}_days" value="{{ d.0 }}" {% if r.has(d.0) %}checked{% endif %}> {{ d.1 }}</label>{% endfor %}</span>
+      <label class="field mw-month">第幾個 <select name="r{{ i }}_nth">{% for n in nths %}<option value="{{ n.0 }}" {% if r.nth == n.0.to_string() %}selected{% endif %}>{{ n.1 }}</option>{% endfor %}</select></label>
+      <label class="field mw-month">星期 <select name="r{{ i }}_day">{% for d in weekdays %}<option value="{{ d.0 }}" {% if r.day == d.0.to_string() %}selected{% endif %}>{{ d.1 }}</option>{% endfor %}</select></label>
+      <label class="field">開始 <input type="time" name="r{{ i }}_start" value="{{ r.start }}" step="900" required></label>
+      <label class="field">長度 <span class="with-unit"><input type="number" name="r{{ i }}_hours" value="{{ r.hours }}" min="1" max="12" required> 小時</span></label>
+    </div>
+    {% endfor %}
+    {% if can_add %}<p><button class="btn sm" name="op" value="add" formnovalidate>＋ 再加一條時間</button></p>{% endif %}
+    <p class="muted">可以跨過午夜，算開始那天的。</p>
+  </fieldset>
+  <fieldset><legend>接下來的時間</legend>
+    <div hx-post="/maintenance/preview" hx-include="closest form" hx-trigger="load, change from:closest form"><p class="muted">—</p></div>
+  </fieldset>
+  <fieldset><legend>選項</legend>
+    <p class="checks"><label><input type="checkbox" name="deploy" value="1" {% if f.deploy %}checked{% endif %}> 軟體派送只在維護時段內安裝</label></p>
+    <label class="field">等太久就不再等 <span class="with-unit"><input name="give_up_days" value="{{ f.give_up_days }}" inputmode="numeric" size="4"> 天（7–90，空白＝一直等）</span>
+      <span class="help">裝置連續這麼多天都沒有在時段內開機、而且至少錯過一次時段，就改為馬上安裝。適合晚上都關機的筆電。</span></label>
+  </fieldset>
+  <button class="btn primary">{% if id.is_some() %}儲存{% else %}建立{% endif %}</button>
+</form>
+{% endblock %}

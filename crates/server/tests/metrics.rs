@@ -34,6 +34,7 @@ async fn metrics_requires_token_and_reports_counts(pool: PgPool) {
         .post(s.url("/v1/checkin"))
         .json(&protocol::CheckinRequest {
             link: None,
+            utc_offset_minutes: None,
             os_family: None,
             signing_keys: vec![],
             journal_id: None,
