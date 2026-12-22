@@ -13,7 +13,10 @@
     <td>{% if nav.platform %}<a href="/maintenance/{{ r.id }}/edit">{{ r.name }}</a>{% else %}{{ r.name }}{% endif %}</td>
     <td>{{ r.groups }}</td>
     <td>{% for t in r.times %}{{ t }}<br>{% endfor %}<span class="faint">{{ r.next }}</span></td>
-    <td>{% if r.deploy %}軟體派送{% if let Some(d) = r.give_up %}<span class="faint">等 {{ d }} 天就不再等</span>{% endif %}{% else %}<span class="muted">只有選擇等待的遠端指令</span>{% endif %}{% if r.auto_reboot %}<br>自動重新開機{% endif %}</td>
+    <td>{% if r.deploy %}軟體派送{% if let Some(d) = r.give_up %}<span class="faint">等 {{ d }} 天就不再等</span>{% endif %}{% else if !r.updates %}<span class="muted">只有選擇等待的遠端指令</span>{% endif %}
+      {% if r.updates %}<div>Windows 更新{% if r.schedule_problems > 0 %} <span class="tag warn">{{ r.schedule_problems }} 台衝突或失敗</span>{% endif %}</div>{% endif %}
+      {% if let Some(g) = r.deadline_groups %}<div class="faint">「{{ g }}」的更新原則設有期限：超過期限後可能在時段外安裝</div>{% endif %}
+      {% if r.auto_reboot %}<div>自動重新開機</div>{% endif %}</td>
     <td class="num">{{ r.devices }}</td>
     <td class="num">{% if r.old_agents > 0 %}<span class="tag warn">{{ r.old_agents }}</span>{% else %}0{% endif %}</td>
     {% if nav.platform %}<td><form class="inline" method="post" action="/maintenance/{{ r.id }}/delete" data-confirm="刪除後，這些群組等待中的派送會馬上安裝；等待中的遠端指令不會執行。確定刪除？"><input type="hidden" name="csrf" value="{{ nav.csrf }}"><button class="btn sm danger">刪除</button></form></td>{% endif %}
@@ -29,6 +32,7 @@
 <li>緊急的派送，建立時可以勾選「不等維護時段」。</li>
 <li>遠端指令預設馬上執行；重新開機、關機與腳本可以選擇等到維護時段。</li>
 <li>開啟「自動重新開機」時，時段內待重新開機的 Windows 會在 15 分鐘前通知使用者後重新開機；安裝或腳本進行中、剩不到 30 分鐘時不會。同一個時段最多一次，記在裝置的時間軸。</li>
+<li>勾選「Windows 更新」時，把開始時間寫成 Windows 的排程安裝設定。更新由 Windows 自己安裝，只能盡量準時：實際開始約有 30 分鐘的誤差，也沒有結束時間。</li>
 <li>一個群組只能屬於一個維護時段；沒有維護時段的群組不受影響。</li>
 </ul>
 <p>舊版 Agent 不認得維護時段，由伺服器在時段內才下發派送，時間以伺服器的時區計算，也不會先下載。「等太久就不再等」對舊版 Agent 無效。</p>

@@ -8,7 +8,15 @@
   {% for v in values %}<tr><td>{{ v }}</td></tr>{% endfor %}
 </table>
 {% else %}
-<p class="muted">不受管：這台所屬的群組沒有更新原則，Agent 不會改動 Windows Update 設定。</p>
+<p class="muted">不受管：這台所屬的群組沒有更新原則，Agent 不會改動{% if schedule.is_some() %}排程以外的{% endif %} Windows Update 設定。</p>
+{% endif %}
+{% if let Some(p) = schedule %}
+<h3>維護時段的更新排程</h3>
+<p>{{ p.window }}：{{ p.state }}{% if !p.detail.is_empty() %}（{{ p.detail }}）{% endif %}</p>
+<table>
+  <tr><th>期望值（HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU）</th></tr>
+  {% for v in p.values %}<tr><td>{{ v }}</td></tr>{% endfor %}
+</table>
 {% endif %}
 <h3>Agent 回報</h3>
 {% if let Some(r) = report %}

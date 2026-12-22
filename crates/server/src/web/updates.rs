@@ -807,7 +807,27 @@ struct Tab {
     /// (原則 id, 名稱)；None 為不受管
     policy: Option<(i64, String)>,
     values: Vec<String>,
+    schedule: Option<Schedule>,
     report: Option<Report>,
+}
+
+/// 維護時段的排程安裝
+struct Schedule {
+    window: String,
+    values: Vec<String>,
+    state: &'static str,
+    detail: String,
+}
+
+fn value_texts(p: &protocol::update::UpdatePolicy) -> Vec<String> {
+    p.values
+        .iter()
+        .map(|v| match &v.data {
+            protocol::update::PolicyData::Dword(d) => format!("{} = {d}", v.name),
+            protocol::update::PolicyData::String(t) => format!("{} = {t}", v.name),
+            protocol::update::PolicyData::Unknown => format!("{} = ?", v.name),
+        })
+        .collect()
 }
 
 type ReportRow = (
@@ -847,18 +867,31 @@ pub async fn device_tab(st: &AppState, s: &Session, device: Uuid) -> Result<Resp
         }
         None => None,
     };
-    let values = assigned
-        .map(|p| {
-            p.values
-                .iter()
-                .map(|v| match &v.data {
-                    protocol::update::PolicyData::Dword(d) => format!("{} = {d}", v.name),
-                    protocol::update::PolicyData::String(t) => format!("{} = {t}", v.name),
-                    protocol::update::PolicyData::Unknown => format!("{} = ?", v.name),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let values = assigned.as_ref().map(value_texts).unwrap_or_default();
+    let windows = st.maintenance.get(&st.pool).await?;
+    let schedule = match windows
+        .window_for(group)
+        .filter(|_| active)
+        .and_then(|w| Some((w.name.clone(), w.spec.update_schedule.as_ref()?)))
+    {
+        Some((window, plan)) => {
+            let row: Option<(Option<String>, String)> = sqlx::query_as(
+                "SELECT schedule_state, schedule_detail FROM update_policy_status \
+                 WHERE device_id = $1",
+            )
+            .bind(device)
+            .fetch_optional(&st.pool)
+            .await?;
+            let (state, detail) = row.unwrap_or_default();
+            Some(Schedule {
+                window,
+                values: value_texts(plan),
+                state: state.as_deref().map_or("尚未回報", state_label),
+                detail,
+            })
+        }
+        None => None,
+    };
     let row: Option<ReportRow> = sqlx::query_as(
         "SELECT u.state, u.detail, u.policy_id, u.revision, u.reboot_pending, \
                 u.reboot_pending_since, u.last_patch_date, u.updated_at, p.name \
@@ -891,6 +924,7 @@ pub async fn device_tab(st: &AppState, s: &Session, device: Uuid) -> Result<Resp
         inactive,
         policy,
         values,
+        schedule,
         report,
     }))
 }

@@ -4,6 +4,7 @@
 //! 全部以裝置的**當地牆上時間**計算（沒有時區的日期時間）。日光節約時間切換當天，
 //! 時段可能長或短一小時；開始時間剛好被跳過時，跳過後仍在時段內就算開始了。
 
+use crate::update::UpdatePolicy;
 use serde::{Deserialize, Serialize};
 use time::{Date, Duration, PrimitiveDateTime, Time, Weekday};
 
@@ -94,6 +95,9 @@ pub struct Maintenance {
     /// 時段內需要重新開機時自動重新開機
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_reboot: bool,
+    /// Windows Update 的排程安裝（id、revision 是維護時段的）；沒勾選時為 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_schedule: Option<UpdatePolicy>,
 }
 
 /// 目前所在時段的起訖。重疊或相連的時段合併成一個

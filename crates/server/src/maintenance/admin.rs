@@ -18,6 +18,8 @@ pub struct WindowInput {
     pub give_up_days: Option<i32>,
     /// 時段內需要重新開機時自動重新開機
     pub auto_reboot: bool,
+    /// 把開始時間寫成 Windows Update 的排程安裝
+    pub applies_updates: bool,
     pub groups: Vec<i64>,
 }
 
@@ -48,6 +50,11 @@ fn validate(i: &WindowInput) -> Result<(String, Vec<Rule>, Vec<i64>), CmdError> 
     if rules.len() > MAX_RULES {
         return invalid(format!("最多 {MAX_RULES} 條時間"));
     }
+    if i.applies_updates
+        && let Err(why) = super::schedule::values(&rules)
+    {
+        return invalid(why.into());
+    }
     if i.give_up_days.is_some_and(|d| !GIVE_UP_DAYS.contains(&d)) {
         return invalid("等待天數必須是 7–90 天".into());
     }
@@ -69,16 +76,19 @@ async fn bump(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
 
 type Locked = (String, serde_json::Value, i32);
 
+type LockedRow = (String, String, bool, Option<i32>, bool, i32, bool);
+
 /// 鎖住時段並回傳 (名稱, 稽核用的內容, revision)
 async fn lock(conn: &mut PgConnection, id: i64) -> anyhow::Result<Locked> {
-    let row: Option<(String, String, bool, Option<i32>, bool, i32)> = sqlx::query_as(
-        "SELECT name, rules::text, applies_deploy, give_up_days, auto_reboot, revision \
+    let row: Option<LockedRow> = sqlx::query_as(
+        "SELECT name, rules::text, applies_deploy, give_up_days, auto_reboot, revision, \
+                applies_updates \
          FROM maintenance_windows WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut *conn)
     .await?;
-    let (name, rules, deploy, give_up, auto_reboot, revision) =
+    let (name, rules, deploy, give_up, auto_reboot, revision, updates) =
         row.ok_or_else(|| CmdError::NotFound("維護時段不存在".into()))?;
     let groups: Vec<i64> = sqlx::query_scalar(
         "SELECT group_id FROM maintenance_window_groups WHERE window_id = $1 ORDER BY group_id",
@@ -90,7 +100,7 @@ async fn lock(conn: &mut PgConnection, id: i64) -> anyhow::Result<Locked> {
         "name": name,
         "rules": serde_json::from_str::<serde_json::Value>(&rules).unwrap_or_default(),
         "applies_deploy": deploy, "give_up_days": give_up,
-        "auto_reboot": auto_reboot, "groups": groups,
+        "auto_reboot": auto_reboot, "applies_updates": updates, "groups": groups,
     });
     Ok((name, old, revision))
 }
@@ -146,7 +156,8 @@ fn name_taken(e: sqlx::Error) -> anyhow::Error {
 fn audit_detail(id: i64, i: &WindowInput, rules: &[Rule], groups: &[i64]) -> serde_json::Value {
     json!({
         "id": id, "rules": rules, "applies_deploy": i.applies_deploy,
-        "give_up_days": i.give_up_days, "auto_reboot": i.auto_reboot, "groups": groups,
+        "give_up_days": i.give_up_days, "auto_reboot": i.auto_reboot,
+        "applies_updates": i.applies_updates, "groups": groups,
     })
 }
 
@@ -155,7 +166,7 @@ pub async fn create(pool: &PgPool, i: &WindowInput, actor: &str) -> anyhow::Resu
     let mut tx = pool.begin().await?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO maintenance_windows (name, rules, applies_deploy, give_up_days, created_by, \
-           auto_reboot) VALUES ($1, $2::jsonb, $3, $4, $5, $6) RETURNING id",
+           auto_reboot, applies_updates) VALUES ($1, $2::jsonb, $3, $4, $5, $6, $7) RETURNING id",
     )
     .bind(&name)
     .bind(serde_json::to_string(&rules)?)
@@ -163,6 +174,7 @@ pub async fn create(pool: &PgPool, i: &WindowInput, actor: &str) -> anyhow::Resu
     .bind(i.give_up_days)
     .bind(actor)
     .bind(i.auto_reboot)
+    .bind(i.applies_updates)
     .fetch_one(&mut *tx)
     .await
     .map_err(name_taken)?;
@@ -198,7 +210,8 @@ pub async fn update(
     let (name, rules, groups) = validate(i)?;
     sqlx::query(
         "UPDATE maintenance_windows SET name = $2, rules = $3::jsonb, applies_deploy = $4, \
-           give_up_days = $5, auto_reboot = $6, revision = revision + 1, updated_at = now() WHERE id = $1",
+           give_up_days = $5, auto_reboot = $6, applies_updates = $7, \
+           revision = revision + 1, updated_at = now() WHERE id = $1",
     )
     .bind(id)
     .bind(&name)
@@ -206,6 +219,7 @@ pub async fn update(
     .bind(i.applies_deploy)
     .bind(i.give_up_days)
     .bind(i.auto_reboot)
+    .bind(i.applies_updates)
     .execute(&mut *tx)
     .await
     .map_err(name_taken)?;

@@ -3,7 +3,7 @@
 
 use std::io::{Error, ErrorKind};
 
-use protocol::update::PolicyData;
+use protocol::update::{PolicyData, SCHEDULE_VALUE_NAMES};
 use winreg::RegKey;
 use winreg::enums::{
     HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY, RegType,
@@ -37,6 +37,15 @@ impl RegistryHost {
             path: path.to_string(),
         }
     }
+
+    /// 排程安裝的值在 `AU` 子機碼
+    fn key_path(&self, name: &str) -> String {
+        if SCHEDULE_VALUE_NAMES.contains(&name) {
+            format!(r"{}\AU", self.path)
+        } else {
+            self.path.clone()
+        }
+    }
 }
 
 fn not_found(e: &Error) -> bool {
@@ -46,7 +55,7 @@ fn not_found(e: &Error) -> bool {
 impl WuHost for RegistryHost {
     fn read(&self, name: &str) -> std::io::Result<Option<PolicyData>> {
         let key = match RegKey::predef(self.root.hkey())
-            .open_subkey_with_flags(&self.path, KEY_QUERY_VALUE | KEY_WOW64_64KEY)
+            .open_subkey_with_flags(self.key_path(name), KEY_QUERY_VALUE | KEY_WOW64_64KEY)
         {
             Ok(k) => k,
             Err(e) if not_found(&e) => return Ok(None),
@@ -70,7 +79,7 @@ impl WuHost for RegistryHost {
 
     fn write(&self, name: &str, data: &PolicyData) -> std::io::Result<()> {
         let (key, _) = RegKey::predef(self.root.hkey())
-            .create_subkey_with_flags(&self.path, KEY_SET_VALUE | KEY_WOW64_64KEY)?;
+            .create_subkey_with_flags(self.key_path(name), KEY_SET_VALUE | KEY_WOW64_64KEY)?;
         match data {
             PolicyData::Dword(v) => key.set_value(name, v),
             PolicyData::String(s) => key.set_value(name, s),
@@ -83,7 +92,7 @@ impl WuHost for RegistryHost {
 
     fn delete(&self, name: &str) -> std::io::Result<()> {
         let key = match RegKey::predef(self.root.hkey())
-            .open_subkey_with_flags(&self.path, KEY_SET_VALUE | KEY_WOW64_64KEY)
+            .open_subkey_with_flags(self.key_path(name), KEY_SET_VALUE | KEY_WOW64_64KEY)
         {
             Ok(k) => k,
             Err(e) if not_found(&e) => return Ok(()),

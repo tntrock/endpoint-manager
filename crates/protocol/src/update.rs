@@ -31,6 +31,18 @@ pub const VALUE_NAMES: [&str; 19] = [
     "ConfigureDeadlineNoAutoReboot",
 ];
 
+/// 維護時段的排程安裝用到的值（在上述機碼的 `AU` 子機碼）
+pub const SCHEDULE_VALUE_NAMES: [&str; 8] = [
+    "NoAutoUpdate",
+    "AUOptions",
+    "ScheduledInstallDay",
+    "ScheduledInstallTime",
+    "ScheduledInstallEveryWeek",
+    "ScheduledInstallFirstWeek",
+    "ScheduledInstallSecondWeek",
+    "ScheduledInstallThirdWeek",
+];
+
 /// 只出現在舊版 ADMX 的值名稱（新版 Windows 的 ADMX 沒有）
 pub const LEGACY_VALUE_NAMES: [&str; 2] =
     ["SetComplianceDeadline", "ConfigureDeadlineNoAutoReboot"];
@@ -120,6 +132,15 @@ impl ApplyState {
     }
 }
 
+/// 維護時段排程的套用結果
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleStatus {
+    pub state: ApplyState,
+    /// 衝突的值名稱或錯誤原因
+    #[serde(default)]
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateStatus {
     pub policy_id: Option<i64>,
@@ -133,19 +154,25 @@ pub struct UpdateStatus {
     pub reboot_pending_since: Option<OffsetDateTime>,
     #[serde(with = "timefmt::date_option", default)]
     pub last_patch_date: Option<Date>,
+    /// None：沒有排程，或 Agent 不支援
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<ScheduleStatus>,
 }
 
 impl UpdateStatus {
     /// 端點時鐘或時區可能差一點：容許比伺服器現在晚 1 天
     pub fn validate(&self, now: OffsetDateTime) -> Result<(), &'static str> {
-        if self.detail.chars().count() > MAX_DETAIL_LEN {
-            return Err("detail too long");
-        }
-        if self.detail.contains('\0') {
-            return Err("detail contains NUL");
-        }
-        if self.state == ApplyState::Unknown {
-            return Err("unknown state");
+        let schedule = self.schedule.as_ref().map(|s| (s.state, &s.detail));
+        for (state, detail) in [(self.state, &self.detail)].into_iter().chain(schedule) {
+            if detail.chars().count() > MAX_DETAIL_LEN {
+                return Err("detail too long");
+            }
+            if detail.contains('\0') {
+                return Err("detail contains NUL");
+            }
+            if state == ApplyState::Unknown {
+                return Err("unknown state");
+            }
         }
         // 超出資料庫範圍的日期會讓寫入失敗（500）：2000 年以前一律拒收
         let floor = date!(2000 - 01 - 01);
@@ -194,6 +221,7 @@ mod tests {
             reboot_pending: false,
             reboot_pending_since: None,
             last_patch_date: None,
+            schedule: None,
         }
     }
 
@@ -258,6 +286,15 @@ mod tests {
         let mut s = status();
         s.state = ApplyState::Unknown;
         assert!(s.validate(now).is_err());
+        for (state, detail, ok) in [
+            (ApplyState::Conflict, "AUOptions".to_string(), true),
+            (ApplyState::Unknown, String::new(), false),
+            (ApplyState::Error, "字".repeat(MAX_DETAIL_LEN + 1), false),
+        ] {
+            let mut s = status();
+            s.schedule = Some(ScheduleStatus { state, detail });
+            assert_eq!(s.validate(now).is_ok(), ok);
+        }
         let mut s = status();
         s.last_patch_date = Some(date!(2026 - 10 - 01));
         assert!(s.validate(now).is_ok(), "明天（時區差）可接受");
@@ -286,9 +323,9 @@ mod tests {
 
     #[test]
     fn value_names_are_unique() {
-        let mut v = VALUE_NAMES.to_vec();
+        let mut v = [&VALUE_NAMES[..], &SCHEDULE_VALUE_NAMES].concat();
         v.sort_unstable();
         v.dedup();
-        assert_eq!(v.len(), VALUE_NAMES.len());
+        assert_eq!(v.len(), VALUE_NAMES.len() + SCHEDULE_VALUE_NAMES.len());
     }
 }

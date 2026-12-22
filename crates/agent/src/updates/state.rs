@@ -12,6 +12,8 @@ pub const FILE: &str = "update_policy.json";
 #[serde(default)]
 pub struct UpdateState {
     pub applied: Applied,
+    /// 維護時段的排程安裝
+    pub schedule: Applied,
     /// 第一次看到待重開機的時間；重開後清除
     #[serde(with = "protocol::timefmt::rfc3339_option", default)]
     pub reboot_pending_since: Option<time::OffsetDateTime>,
