@@ -344,6 +344,7 @@ async fn list_page(
     let group_filter: Option<i64> = q.group.parse().ok();
     let sort = Sort::parse(&q.sort, &LIST_COLS, ("hostname", false));
     let sort_param = sort.param(&LIST_COLS);
+    let missed = super::maintenance::missed_sql();
     let mut rows: Vec<ListRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT d.id, d.hostname, g.name, coalesce(d.domain, ''), coalesce(d.os_caption, ''), \
                 coalesce(d.logged_on_user, ''), coalesce(d.last_ip, ''), d.last_seen_at, d.status, \
@@ -368,6 +369,7 @@ async fn list_page(
                      WHEN $5 = 'integrity' THEN d.status <> 'retired' AND EXISTS ( \
                           SELECT 1 FROM device_findings f \
                           WHERE f.device_id = d.id AND f.acknowledged_at IS NULL) \
+                     WHEN $5 = 'missed_window' THEN d.id IN ({missed}) \
                      ELSE d.status = $5 END) \
            AND (CASE WHEN $6 = '' THEN true WHEN $6 = 'none' THEN d.group_id IS NULL \
                      ELSE d.group_id = $7 END) \
@@ -445,6 +447,7 @@ async fn list_page(
         ("duplicate_suspect", "疑似重複"),
         ("stale", "離線超過 7 天"),
         ("integrity", "有完整性警示"),
+        ("missed_window", "一直沒趕上維護時段"),
         ("retired", "已除役"),
         ("all", "全部"),
     ]
@@ -655,6 +658,7 @@ pub struct DeviceView {
     /// 依最後回報的 IP 對應的據點與快取
     pub site: String,
     pub cache: String,
+    pub maintenance: Option<super::maintenance::DeviceWindow>,
     pub model: String,
     pub cpu: String,
     pub ram: String,
@@ -839,6 +843,7 @@ pub async fn detail(
             ip: o(ip),
             site,
             cache,
+            maintenance: super::maintenance::device_window(&st, id, group_id).await?,
             model,
             cpu,
             ram,
@@ -1156,6 +1161,7 @@ struct BulkForm {
     group: String,
     action: String,
     delay_minutes: Option<i32>,
+    wait_window: bool,
     bad_delay: bool,
     script_id: Option<i64>,
     confirm: bool,
@@ -1176,6 +1182,7 @@ fn parse_bulk(raw: &[u8]) -> BulkForm {
             "op" => f.op = v.into(),
             "group" => f.group = v.into(),
             "action" => f.action = v.into(),
+            "wait_window" => f.wait_window = v == "1",
             "delay_minutes" if !v.is_empty() => match v.parse() {
                 Ok(d) => f.delay_minutes = Some(d),
                 Err(_) => f.bad_delay = true,
@@ -1312,7 +1319,8 @@ pub async fn bulk(
                 target: crate::commands::runs::Target::Devices(f.ids.clone()),
                 delay_minutes: f.delay_minutes,
                 script_id: f.script_id,
-                expires_hours: crate::commands::runs::DEFAULT_EXPIRES_HOURS,
+                expires_hours: crate::commands::runs::default_expires(f.wait_window),
+                wait_window: f.wait_window,
             };
             match crate::commands::runs::create_run(&st.pool, &input, &super::commands::actor(&s))
                 .await

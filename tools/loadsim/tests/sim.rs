@@ -117,6 +117,7 @@ async fn enroll_heartbeat_upload(pool: PgPool) {
                 pilot_group_id: None,
                 max_failure_pct: 100,
                 min_samples: 10_000,
+                ignore_maintenance: false,
             },
             "test",
         )
@@ -168,6 +169,7 @@ async fn enroll_heartbeat_upload(pool: PgPool) {
                 delay_minutes: None,
                 script_id: None,
                 expires_hours: 24,
+                wait_window: false,
             },
             &admin,
         )
@@ -319,6 +321,7 @@ async fn cache_deploy_through_real_cache(pool: PgPool) {
             pilot_group_id: None,
             max_failure_pct: 100,
             min_samples: 10_000,
+            ignore_maintenance: false,
         },
         "test",
     )

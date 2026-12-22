@@ -489,6 +489,24 @@ async fn todo(st: &AppState, s: &Session, pending: i64) -> Result<Vec<TodoItem>,
             href: "/devices?status=integrity".into(),
         });
     }
+    // 有派送在等、卻一直沒在維護時段內開機
+    let missed: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(DISTINCT x.id) FROM ({}) x",
+        super::maintenance::missed_sql()
+    )))
+    .bind(all)
+    .bind(groups)
+    .fetch_one(&st.pool)
+    .await?;
+    if missed > 0 {
+        out.push(TodoItem {
+            severity: "medium",
+            title: "一直沒趕上維護時段".into(),
+            detail: "超過 30 天沒在時段內開機，派送還在等",
+            count: missed,
+            href: "/devices?status=missed_window".into(),
+        });
+    }
     // 執行中、卻沒有對到任何已註冊裝置的虛擬機：漏裝 Agent
     let unmanaged: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(super::vms::unmanaged_sql(SCOPED)))
         .bind(all)

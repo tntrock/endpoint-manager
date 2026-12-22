@@ -22,6 +22,7 @@ pub mod heartbeat;
 pub mod identity;
 pub mod installer;
 pub mod inventory;
+pub mod maintenance;
 pub mod metrics;
 pub mod mfa;
 pub mod netdev;
@@ -96,6 +97,8 @@ pub struct AppState {
     pub downloads: Arc<tokio::sync::Semaphore>,
     /// 更新原則快取
     pub updates: Arc<updates::assign::UpdatePolicyCache>,
+    /// 維護時段快取
+    pub maintenance: Arc<maintenance::MaintenanceCache>,
     /// 據點與快取（報到時下發 package_source）
     pub branch: Arc<branch::assign::BranchCache>,
     /// 監控指標（`/metrics`）
@@ -139,6 +142,7 @@ impl AppState {
             package_dir: "packages".into(),
             downloads: Arc::new(tokio::sync::Semaphore::new(DOWNLOAD_CONCURRENCY)),
             updates: Arc::new(updates::assign::UpdatePolicyCache::default()),
+            maintenance: Arc::default(),
             branch: Arc::new(branch::assign::BranchCache::default()),
             metrics: Arc::new(metrics::Metrics::default()),
             traffic: Arc::default(),

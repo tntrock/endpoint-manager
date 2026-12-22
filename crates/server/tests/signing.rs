@@ -49,6 +49,7 @@ async fn checkin(s: &TestServer, a: &TestAgent, keys: Vec<String>) -> protocol::
         .post(s.url("/v1/checkin"))
         .json(&protocol::CheckinRequest {
             link: None,
+            utc_offset_minutes: None,
             os_family: None,
             signing_keys: keys,
             journal_id: None,
@@ -247,6 +248,7 @@ async fn script_signing_flow(pool: PgPool) {
             delay_minutes: None,
             script_id: Some(id),
             expires_hours: 24,
+            wait_window: false,
         },
         &alice(),
     )
@@ -400,6 +402,7 @@ async fn package_signing_flow(pool: PgPool) {
             pilot_group_id: None,
             max_failure_pct: 10,
             min_samples: 20,
+            ignore_maintenance: false,
         },
         "admin",
     )

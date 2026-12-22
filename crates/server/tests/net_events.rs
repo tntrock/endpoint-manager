@@ -43,6 +43,7 @@ async fn send(
         .post(s.url("/v1/checkin"))
         .json(&CheckinRequest {
             link: None,
+            utc_offset_minutes: None,
             os_family: None,
             signing_keys: vec![],
             journal_id: journal,

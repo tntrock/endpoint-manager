@@ -31,6 +31,7 @@ async fn agent(s: &TestServer) -> TestAgent {
 async fn checkin(s: &TestServer, a: &TestAgent, ip: &str) -> CheckinResponse {
     let body = protocol::CheckinRequest {
         link: None,
+        utc_offset_minutes: None,
         os_family: None,
         signing_keys: vec![],
         journal_id: None,

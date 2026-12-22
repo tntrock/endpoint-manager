@@ -56,6 +56,7 @@ async fn checkin(s: &TestServer, a: &TestAgent) -> protocol::CheckinResponse {
         .post(s.url("/v1/checkin"))
         .json(&protocol::CheckinRequest {
             link: None,
+            utc_offset_minutes: None,
             os_family: None,
             signing_keys: vec![],
             journal_id: None,
@@ -288,6 +289,7 @@ async fn filtered_upload_is_requested_again(pool: PgPool) {
         .post(s.url("/v1/checkin"))
         .json(&protocol::CheckinRequest {
             link: None,
+            utc_offset_minutes: None,
             os_family: None,
             signing_keys: vec![],
             journal_id: None,

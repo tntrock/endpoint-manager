@@ -12,9 +12,11 @@
   {% if let Some(sc) = script %}<tr><th>腳本</th><td>{{ sc.0 }}（{{ sc.2 }}，<code>{{ sc.1 }}</code>）</td></tr>{% endif %}
   {% if skipped_os > 0 %}<tr><th>略過</th><td>{{ skipped_os }} 台作業系統不符的裝置</td></tr>{% endif %}
   <tr><th>建立</th><td>{{ run.created_by }}（{{ run.created }}）</td></tr>
+  {% if wait_window %}<tr><th>執行時間</th><td>等到裝置的維護時段</td></tr>{% endif %}
   <tr><th>過期</th><td>{{ run.expires }}</td></tr>
   <tr><th>狀態</th><td>{% if canceled %}<span class="tag off">已取消</span>{% else %}等待中 {{ run.counts.waiting }} 台{% endif %}</td></tr>
 </table>
+{% if never > 0 %}<div class="notice warn">有 {{ never }} 台裝置在指令過期前沒有維護時段，不會執行。請取消後重新建立並選較長的過期時間，或不等維護時段。</div>{% endif %}
 <nav class="chips" aria-label="篩選">{% for f in filters %}{% if f.active %}<strong>{{ f.label }}</strong>{% else %}<a href="{{ f.url }}">{{ f.label }}</a>{% endif %}{% endfor %}</nav>
 <table>
   <tr><th>主機名稱</th><th>狀態</th><th class="num">結束碼</th><th>完成時間</th><th>輸出</th></tr>

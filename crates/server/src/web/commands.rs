@@ -350,6 +350,7 @@ struct RunForm {
     bad_delay: bool,
     script_id: Option<i64>,
     expires_hours: i64,
+    wait_window: bool,
 }
 
 fn parse_run_form(raw: &[u8]) -> RunForm {
@@ -361,6 +362,7 @@ fn parse_run_form(raw: &[u8]) -> RunForm {
         bad_delay: false,
         script_id: None,
         expires_hours: crate::commands::runs::DEFAULT_EXPIRES_HOURS,
+        wait_window: false,
     };
     for (k, v) in form_urlencoded::parse(raw) {
         let v = v.trim().to_string();
@@ -373,6 +375,7 @@ fn parse_run_form(raw: &[u8]) -> RunForm {
                 Err(_) => f.bad_delay = true,
             },
             "script_id" => f.script_id = v.parse().ok(),
+            "wait_window" => f.wait_window = v == "1",
             "expires_hours" => f.expires_hours = v.parse().unwrap_or(0),
             _ => {}
         }
@@ -416,6 +419,7 @@ pub async fn create(
         delay_minutes: f.delay_minutes,
         script_id: f.script_id,
         expires_hours: f.expires_hours,
+        wait_window: f.wait_window,
     };
     match runs::create_run(&st.pool, &input, &actor(&s)).await {
         Ok((id, ..)) => Ok(Redirect::to(&format!("/commands/{id}")).into_response()),
@@ -456,6 +460,10 @@ struct DetailPage {
     script: Option<(String, String, &'static str)>,
     /// 群組內作業系統不符、沒有建立對象的裝置數
     skipped_os: i32,
+    /// 等到維護時段再執行
+    wait_window: bool,
+    /// 過期前遇不到維護時段、不會執行的台數
+    never: i64,
     canceled: bool,
     can_cancel: bool,
     filters: Vec<FilterLink>,
@@ -471,6 +479,17 @@ type TargetDbRow = (
     Option<i32>,
     Option<time::OffsetDateTime>,
     String,
+);
+
+/// 延遲、腳本名稱、SHA-256、語言、已取消、略過台數、等維護時段
+type RunExtraRow = (
+    Option<i32>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    bool,
+    i32,
+    bool,
 );
 
 pub async fn detail(
@@ -489,16 +508,10 @@ pub async fn detail(
     let Some(row) = row else {
         return Ok(not_found());
     };
-    let (delay, script_name, script_sha, script_language, canceled, skipped_os): (
-        Option<i32>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        bool,
-        i32,
-    ) = sqlx::query_as(
+    let (delay, script_name, script_sha, script_language, canceled, skipped_os, wait_window): RunExtraRow =
+        sqlx::query_as(
         "SELECT r.delay_minutes, sc.name, r.script_sha256, r.script_language, \
-                r.canceled_at IS NOT NULL, r.skipped_os \
+                r.canceled_at IS NOT NULL, r.skipped_os, r.wait_window \
          FROM command_runs r LEFT JOIN scripts sc ON sc.id = r.script_id WHERE r.id = $1",
     )
     .bind(id)
@@ -532,7 +545,13 @@ pub async fn detail(
         }
         u
     };
+    let expires_at = row.5;
     let run = to_run(&st, row);
+    let never = if wait_window && !canceled {
+        never_runs(&st, &s, id, expires_at).await?
+    } else {
+        0
+    };
     let c = &run.counts;
     let filters = [
         ("", format!("全部：{}", c.total)),
@@ -565,6 +584,8 @@ pub async fn detail(
             )
         }),
         skipped_os,
+        wait_window,
+        never,
         canceled,
         can_cancel,
         filters,
@@ -584,6 +605,37 @@ pub async fn detail(
         next: more.then(|| url(status, page + 1)),
         run,
     }))
+}
+
+/// 還在等、但過期前遇不到維護時段（或已移到沒有維護時段的群組）的台數
+async fn never_runs(
+    st: &AppState,
+    s: &Session,
+    run: i64,
+    expires: time::OffsetDateTime,
+) -> Result<i64, sqlx::Error> {
+    let rows: Vec<(Option<i64>, Option<i32>, i64)> = sqlx::query_as(
+        "SELECT v.group_id, v.utc_offset_minutes, count(*) \
+         FROM command_targets t JOIN devices v ON v.id = t.device_id \
+         WHERE t.run_id = $1 AND t.status = 'pending' \
+           AND ($2::bool OR v.group_id = ANY($3::bigint[])) GROUP BY 1, 2",
+    )
+    .bind(run)
+    .bind(s.all_devices())
+    .bind(&s.groups)
+    .fetch_all(&st.pool)
+    .await?;
+    let set = st.maintenance.get(&st.pool).await?;
+    let now = time::OffsetDateTime::now_utc();
+    Ok(rows
+        .into_iter()
+        .filter(|(group, offset, _)| {
+            let local = |t| crate::maintenance::local_time(t, *offset, st.display_offset);
+            !set.window_for(*group)
+                .is_some_and(|w| w.opens_before(local(now), local(expires)))
+        })
+        .map(|(_, _, n)| n)
+        .sum())
 }
 
 pub async fn cancel(
@@ -618,7 +670,8 @@ pub async fn create_for_device(
         target: Target::Device(device),
         delay_minutes: f.delay_minutes,
         script_id: f.script_id,
-        expires_hours: crate::commands::runs::DEFAULT_EXPIRES_HOURS,
+        expires_hours: runs::default_expires(f.wait_window),
+        wait_window: f.wait_window,
     };
     runs::create_run(&st.pool, &input, &actor(&s))
         .await
@@ -643,6 +696,8 @@ struct Tab {
     device: String,
     manage: bool,
     scripts: Vec<SelectOption>,
+    /// 這台有維護時段：可以選擇等到時段再執行
+    has_window: bool,
     /// Linux：沒有「立即套用」，腳本以 root 執行
     linux: bool,
     rows: Vec<TabRow>,
@@ -660,12 +715,9 @@ type TabDbRow = (
 
 /// 裝置頁的「遠端指令」分頁（htmx 片段）：下指令的按鈕與這台最近 20 筆。範圍外的裝置回 404。
 pub async fn device_tab(st: &AppState, s: &Session, device: Uuid) -> Result<Response, AppError> {
-    if super::devices::device_group_in_scope(st, s, device)
-        .await?
-        .is_none()
-    {
+    let Some(group) = super::devices::device_group_in_scope(st, s, device).await? else {
         return Ok(not_found());
-    }
+    };
     let os_family: String = sqlx::query_scalar("SELECT os_family FROM devices WHERE id = $1")
         .bind(device)
         .fetch_one(&st.pool)
@@ -683,6 +735,12 @@ pub async fn device_tab(st: &AppState, s: &Session, device: Uuid) -> Result<Resp
         device: device.to_string(),
         manage: s.can_manage(),
         scripts: approved_scripts(st, s, Some(&os_family)).await?,
+        has_window: st
+            .maintenance
+            .get(&st.pool)
+            .await?
+            .window_for(group)
+            .is_some(),
         linux: os_family == "linux",
         rows: rows
             .into_iter()

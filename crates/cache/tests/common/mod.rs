@@ -233,6 +233,7 @@ pub async fn deploy(e: &Env, package_id: i64, include: Vec<i64>) -> i64 {
             pilot_group_id: None,
             max_failure_pct: 10,
             min_samples: 20,
+            ignore_maintenance: false,
         },
         "admin",
     )

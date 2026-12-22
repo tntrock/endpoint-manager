@@ -18,6 +18,7 @@
     <label class="field">延遲（重新開機／關機用）<input name="delay_minutes" value="10" inputmode="numeric" size="3"><span class="help">分鐘（0–60），到時通知登入的使用者</span></label>
     {% if nav.platform %}<label class="field">腳本 <select name="script_id"><option value="">（執行腳本時選擇）</option>{% for sc in scripts %}<option value="{{ sc.value }}">{{ sc.label }}</option>{% endfor %}</select></label>
     <p class="muted">PowerShell 腳本只派給 Windows、sh 腳本只派給 Linux；「立即套用」只派給 Windows。群組內作業系統不符的裝置會略過，略過的台數顯示在指令詳細頁。</p>{% endif %}
+    <p class="checks"><label><input type="checkbox" name="wait_window" value="1"> 等到<a href="/maintenance">維護時段</a>再執行（重新開機、關機、腳本；群組要有設定維護時段）</label></p>
     <label class="field">過期 <select name="expires_hours">{% for e in expires %}<option value="{{ e.0 }}" {% if e.0 == 168 %}selected{% endif %}>{{ e.1 }}</option>{% endfor %}</select>
        <span class="help">裝置在下次報到時收到；過期前沒報到的不會執行。</span></label>
     <button class="btn primary">送出</button>

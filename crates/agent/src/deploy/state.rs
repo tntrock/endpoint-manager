@@ -29,6 +29,9 @@ pub struct Entry {
     /// 這個 revision 安裝成功的時間（最近 24 小時）：被其他工具一再移除時不再重裝
     #[serde(with = "protocol::timefmt::rfc3339_vec", default)]
     pub installs: Vec<time::OffsetDateTime>,
+    /// 從什麼時候開始等維護時段；在時段內檢查過就清掉（重新起算）
+    #[serde(with = "protocol::timefmt::rfc3339_option", default)]
+    pub waiting_since: Option<time::OffsetDateTime>,
 }
 
 /// 多久沒出現在指派清單才清掉紀錄

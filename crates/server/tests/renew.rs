@@ -7,6 +7,7 @@ use sqlx::PgPool;
 fn checkin() -> CheckinRequest {
     CheckinRequest {
         link: None,
+        utc_offset_minutes: None,
         os_family: None,
         signing_keys: vec![],
         journal_id: None,

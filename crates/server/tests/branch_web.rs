@@ -361,6 +361,7 @@ async fn package_source(
         .post(s.url("/v1/checkin"))
         .json(&protocol::CheckinRequest {
             link: None,
+            utc_offset_minutes: None,
             os_family: None,
             signing_keys: vec![],
             journal_id: None,

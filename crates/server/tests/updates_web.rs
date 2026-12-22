@@ -562,7 +562,7 @@ async fn groups_column_names_policies(pool: PgPool) {
     let s = TestServer::start(pool).await;
     let admin_c = s.admin_client().await;
     let (_, html) = s.page(&admin_c, "/groups").await;
-    assert!(html.contains("規則、派送與原則"), "{html}");
+    assert!(html.contains("規則、派送、原則與時段"), "{html}");
 }
 
 /// Linux 裝置不是更新原則的對象：台數、組建統計、等候重開機都不含它

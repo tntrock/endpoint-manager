@@ -9,6 +9,7 @@ use sqlx::PgPool;
 fn body(hashes: BTreeMap<Section, String>) -> CheckinRequest {
     CheckinRequest {
         link: None,
+        utc_offset_minutes: None,
         os_family: None,
         signing_keys: vec![],
         journal_id: None,
@@ -207,6 +208,8 @@ async fn poisoned_row_does_not_block_other_devices(pool: PgPool) {
     let good = s.enroll_ok(&tok, None, None).await;
     let hot = |user: &str| endpoint_server::heartbeat::HotFields {
         checkin_secs: 60,
+        utc_offset: None,
+        in_window: false,
         seen_at: time::OffsetDateTime::now_utc(),
         ip: None,
         ips: vec![],
@@ -278,6 +281,7 @@ async fn checkin_as(
         .post(s.url("/v1/checkin"))
         .json(&CheckinRequest {
             link: None,
+            utc_offset_minutes: None,
             os_family,
             ..body(BTreeMap::new())
         })
@@ -380,6 +384,7 @@ async fn linux_checkin_gets_empty_assignments(pool: PgPool) {
             pilot_group_id: None,
             max_failure_pct: 10,
             min_samples: 20,
+            ignore_maintenance: false,
         },
         "admin",
     )
@@ -439,6 +444,7 @@ async fn linux_checkin_still_gets_commands(pool: PgPool) {
             delay_minutes: None,
             script_id: None,
             expires_hours: 24,
+            wait_window: false,
         },
         &actor,
     )

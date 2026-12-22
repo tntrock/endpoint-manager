@@ -320,6 +320,8 @@ pub struct DeploymentInput {
     pub pilot_group_id: Option<i64>,
     pub max_failure_pct: i32,
     pub min_samples: i32,
+    /// 緊急派送：不等維護時段
+    pub ignore_maintenance: bool,
 }
 
 pub async fn create_deployment(
@@ -378,8 +380,8 @@ pub async fn create_deployment(
     };
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO deployments (name, package_id, action, stage, pilot_group_id, \
-           max_failure_pct, min_samples, created_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+           max_failure_pct, min_samples, created_by, ignore_maintenance) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
     )
     .bind(&name)
     .bind(i.package_id)
@@ -389,6 +391,7 @@ pub async fn create_deployment(
     .bind(i.max_failure_pct)
     .bind(i.min_samples)
     .bind(actor)
+    .bind(i.ignore_maintenance)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| match &e {
@@ -420,7 +423,8 @@ pub async fn create_deployment(
         json!({
             "id": id, "package_id": i.package_id, "action": action, "stage": stage,
             "include": i.include, "exclude": i.exclude, "pilot_group_id": i.pilot_group_id,
-            "max_failure_pct": i.max_failure_pct, "min_samples": i.min_samples
+            "max_failure_pct": i.max_failure_pct, "min_samples": i.min_samples,
+            "ignore_maintenance": i.ignore_maintenance
         }),
     )
     .await?;

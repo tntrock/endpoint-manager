@@ -9,7 +9,7 @@
 <nav class="chips" aria-label="依狀態篩選">{% for f in filters %}{% if f.active %}<strong>{{ f.label }}</strong>{% else %}<a href="{{ f.url }}">{{ f.label }}</a>{% endif %}{% endfor %}</nav>
 {% if rows.is_empty() %}{% call m::empty("還沒有派送", "上傳套件後就能建立第一個派送") %}{% endcall %}{% else %}
 <table>
-  <tr><th>名稱</th><th>套件</th><th>動作</th><th>狀態</th><th class="num">對象</th><th class="num">等待中</th><th class="num">成功</th><th class="num">待重開機</th><th class="num">已符合</th><th class="num">失敗</th></tr>
+  <tr><th>名稱</th><th>套件</th><th>動作</th><th>狀態</th><th class="num">對象</th><th class="num">等待中</th><th class="num">等待維護時段</th><th class="num">成功</th><th class="num">待重開機</th><th class="num">已符合</th><th class="num">失敗</th></tr>
   {% for r in rows %}
   <tr>
     <td><a href="/deployments/{{ r.id }}">{{ r.name }}</a></td>
@@ -17,7 +17,7 @@
     <td>{{ r.action }}</td>
     <td>{% if r.stage == "已暫停" %}<span class="tag warn">{{ r.stage }}</span>{% else if r.stage == "已停止" %}<span class="tag off">{{ r.stage }}</span>{% else %}<span class="tag info">{{ r.stage }}</span>{% endif %}</td>
     <td class="num">{{ r.counts.targeted }}</td>
-    <td class="num">{{ r.counts.pending() }}</td>
+    <td class="num">{{ r.counts.unreported() }}</td><td class="num">{{ r.counts.window }}</td>
     <td class="num">{{ r.counts.succeeded }}</td>
     <td class="num">{{ r.counts.reboot }}</td>
     <td class="num">{{ r.counts.compliant }}</td>

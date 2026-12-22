@@ -62,6 +62,7 @@ async fn checkin(s: &TestServer, a: &common::TestAgent) -> protocol::CheckinResp
         .post(s.url("/v1/checkin"))
         .json(&protocol::CheckinRequest {
             link: None,
+            utc_offset_minutes: None,
             os_family: None,
             signing_keys: vec![],
             journal_id: None,
@@ -439,6 +440,7 @@ async fn deployment(s: &TestServer, package_id: i64, name: &str) -> i64 {
             pilot_group_id: None,
             max_failure_pct: 10,
             min_samples: 20,
+            ignore_maintenance: false,
         },
         "admin",
     )

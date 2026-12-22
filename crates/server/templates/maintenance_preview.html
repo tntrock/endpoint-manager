@@ -1,0 +1,3 @@
+{% if let Some(e) = error %}<p class="error">{{ e }}</p>{% else if times.is_empty() %}<p class="muted">還沒有設定時間。</p>{% else %}
+<ul>{% for t in times %}<li class="num">{{ t }}</li>{% endfor %}</ul>
+{% endif %}

@@ -51,6 +51,7 @@
     </select>
     {% if nav.platform %}<select name="script_id" aria-label="腳本"><option value="">（執行腳本時選擇）</option>{% for sc in scripts %}<option value="{{ sc.value }}">{{ sc.label }}</option>{% endfor %}</select>{% endif %}
     <label>延遲 <input name="delay_minutes" value="10" inputmode="numeric" size="2" aria-label="延遲分鐘"> 分</label>
+    <label class="checks"><input type="checkbox" name="wait_window" value="1"> 等到維護時段再執行</label>
     <button class="btn" name="op" value="command">下指令</button>
   </div>
   <div class="bulk-op">

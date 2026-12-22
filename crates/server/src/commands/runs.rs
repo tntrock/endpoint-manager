@@ -13,6 +13,15 @@ pub const DEFAULT_DELAY_MINUTES: i32 = 10;
 pub const DEFAULT_EXPIRES_HOURS: i64 = 24 * 7;
 pub const MAX_EXPIRES_HOURS: i64 = 24 * 30;
 
+/// 表單沒有過期欄位時的過期時間：要等維護時段的給到上限（每月一次的時段可能要等好幾週）
+pub fn default_expires(wait_window: bool) -> i64 {
+    if wait_window {
+        MAX_EXPIRES_HOURS
+    } else {
+        DEFAULT_EXPIRES_HOURS
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Target {
     Device(Uuid),
@@ -28,6 +37,8 @@ pub struct RunInput {
     pub delay_minutes: Option<i32>,
     pub script_id: Option<i64>,
     pub expires_hours: i64,
+    /// 等到裝置的維護時段再執行（重新開機、關機、腳本）
+    pub wait_window: bool,
 }
 
 /// 腳本快照：(id, sha256, 內容, 逾時, 語言)
@@ -69,6 +80,15 @@ pub async fn create_run(
         (1..=MAX_EXPIRES_HOURS).contains(&i.expires_hours),
         Invalid,
         "過期時間必須是 1 小時到 30 天"
+    );
+    check!(
+        !i.wait_window
+            || matches!(
+                action,
+                CommandAction::Reboot | CommandAction::Shutdown | CommandAction::Script
+            ),
+        Invalid,
+        "只有重新開機、關機與腳本可以等到維護時段再執行"
     );
     let second = super::scripts::require_second_approver(pool).await?;
     let mut tx = pool.begin().await?;
@@ -198,8 +218,8 @@ pub async fn create_run(
     let run_id: i64 = sqlx::query_scalar(
         "INSERT INTO command_runs (action, delay_minutes, script_id, script_sha256, \
            script_content, script_timeout_minutes, target_label, created_by, expires_at, \
-           script_language, script_signature) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id",
+           script_language, script_signature, wait_window) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
     )
     .bind(action.as_str())
     .bind(delay)
@@ -212,6 +232,7 @@ pub async fn create_run(
     .bind(expires_at)
     .bind(script.as_ref().map(|s| s.4.as_str()))
     .bind(script.as_ref().and_then(|s| s.5.clone()))
+    .bind(i.wait_window)
     .fetch_one(&mut *tx)
     .await?;
     let count = match &i.target {
@@ -260,6 +281,22 @@ pub async fn create_run(
         return Err(CmdError::Invalid("群組內沒有作業系統相符的使用中裝置".into()).into());
     }
     check!(count > 0, Conflict, "群組內沒有使用中的裝置");
+    if i.wait_window {
+        // 沒有維護時段就永遠等不到：不建立，免得管理員以為之後會執行
+        let without: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM command_targets t JOIN devices v ON v.id = t.device_id \
+             WHERE t.run_id = $1 AND NOT EXISTS ( \
+               SELECT 1 FROM maintenance_window_groups g WHERE g.group_id = v.group_id)",
+        )
+        .bind(run_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        check!(
+            without == 0,
+            Invalid,
+            "有 {without} 台裝置的群組沒有設定維護時段，不能等到維護時段再執行"
+        );
+    }
     if skipped > 0 {
         sqlx::query("UPDATE command_runs SET skipped_os = $2 WHERE id = $1")
             .bind(run_id)
@@ -276,7 +313,7 @@ pub async fn create_run(
             "id": run_id, "action": action.as_str(), "count": count, "skipped_os": skipped,
             "script_id": script.as_ref().map(|s| s.0),
             "script_sha256": script.as_ref().map(|s| s.1.clone()),
-            "delay_minutes": delay, "expires_at": protocol::timefmt::format_rfc3339(expires_at).ok(),
+            "delay_minutes": delay, "wait_window": i.wait_window, "expires_at": protocol::timefmt::format_rfc3339(expires_at).ok(),
         }),
     )
     .await?;

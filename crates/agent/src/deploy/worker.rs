@@ -1,5 +1,6 @@
 //! 派送的背景工作：一次處理一個指派（下載、驗證、執行、偵測、回報），不阻塞報到迴圈。
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,6 +11,7 @@ use protocol::deploy::{
     Assignment, DeployAction, DeployResult, DeployStatus, MAX_RESULT_MESSAGE, PackageKind,
     PackageSpec,
 };
+use protocol::maintenance::{Maintenance, is_open, upcoming};
 use protocol::{InventoryPayload, Section, SoftwareItem};
 use tokio::sync::watch;
 
@@ -40,6 +42,8 @@ pub struct Work {
     pub server: Connection,
     /// 據點的分點快取（報到時中央下發）；None 表示向中央下載
     pub package_source: Option<protocol::branch::PackageSource>,
+    /// 這台的維護時段；None 表示隨時可以安裝
+    pub maintenance: Option<Maintenance>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +250,20 @@ pub struct Worker<C: Collector, R: Runner> {
     source: Option<DownloadSource>,
     /// 信任的簽章公鑰；非空時只執行有效簽章的套件
     signing_keys: Vec<String>,
+    /// 當地時間（測試時替換）
+    local_now: LocalClock,
+    /// 時段外已下載並驗證過的安裝檔（SHA-256）：等待期間不必每次重算雜湊
+    ready: HashSet<String>,
+}
+
+type LocalClock = Arc<dyn Fn() -> time::PrimitiveDateTime + Send + Sync>;
+
+/// 維護時段的判斷結果
+enum Gate {
+    /// 可以安裝
+    Open,
+    /// 要等；下一個時段開始的時間（近期沒有時段時為 None）
+    Closed(Option<time::OffsetDateTime>),
 }
 
 fn truncate(msg: String) -> String {
@@ -254,10 +272,15 @@ fn truncate(msg: String) -> String {
 
 impl<C: Collector, R: Runner> Worker<C, R> {
     pub fn new(dir: &Path, collector: Arc<C>, runner: R) -> Self {
-        // 上次中斷留下的安裝檔與下載暫存檔；log 保留 LOG_KEEP_DAYS 天供排查
+        // 上次中斷留下的下載暫存檔；log 保留 LOG_KEEP_DAYS 天供排查
         if let Ok(entries) = std::fs::read_dir(dir.join("packages")) {
             let keep = std::time::Duration::from_secs(LOG_KEEP_DAYS * 86_400);
             for e in entries.flatten() {
+                // 安裝檔留著：可能正在等維護時段，不必每次開機重新下載。執行前會重新驗證，
+                // 不再需要的由 prune_packages 刪除
+                if is_installer(&e.path()) {
+                    continue;
+                }
                 let is_log = e.path().extension().is_some_and(|x| x == "log");
                 let old = || {
                     e.metadata()
@@ -279,6 +302,80 @@ impl<C: Collector, R: Runner> Worker<C, R> {
             cache_paused_until: None,
             source: None,
             signing_keys: vec![],
+            local_now: Arc::new(crate::localtime::now),
+            ready: HashSet::new(),
+        }
+    }
+
+    /// 測試用：指定當地時間
+    pub fn with_local_clock(
+        mut self,
+        f: impl Fn() -> time::PrimitiveDateTime + Send + Sync + 'static,
+    ) -> Self {
+        self.local_now = Arc::new(f);
+        self
+    }
+
+    /// 現在能不能安裝這個派送，並記下從什麼時候開始等。
+    /// 設了「等太久就不再等」時：等的天數夠久、而且期間至少錯過一個時段，就不再等
+    fn gate(&mut self, w: &Work, a: &Assignment, now: time::OffsetDateTime) -> Gate {
+        let Some(m) = w
+            .maintenance
+            .as_ref()
+            .filter(|m| m.deploy && !a.ignore_maintenance)
+        else {
+            return Gate::Open;
+        };
+        let local = (self.local_now)();
+        let e = self.state.entry_for(a.deployment_id, a.revision);
+        if is_open(&m.rules, local) {
+            e.waiting_since = None;
+            return Gate::Open;
+        }
+        let since = *e.waiting_since.get_or_insert(now);
+        let waited = now - since;
+        let missed = || {
+            upcoming(&m.rules, local - waited, 1)
+                .first()
+                .is_some_and(|(_, end)| *end <= local)
+        };
+        if m.give_up_days
+            .is_some_and(|d| waited >= time::Duration::days(d.into()))
+            && missed()
+        {
+            tracing::info!(
+                deployment_id = a.deployment_id,
+                "deploy: missed maintenance windows for too long; not waiting any more"
+            );
+            return Gate::Open;
+        }
+        let next = upcoming(&m.rules, local, 1)
+            .first()
+            .map(|(start, _)| now + (*start - local));
+        Gate::Closed(next)
+    }
+
+    /// 刪除不再需要的安裝檔（派送已撤銷或換了套件）；安裝紀錄留著供排查
+    fn prune_packages(&mut self, assignments: &[Assignment]) {
+        let wanted: HashSet<String> = assignments
+            .iter()
+            .map(|a| a.package.sha256.to_ascii_lowercase())
+            .collect();
+        self.ready.retain(|s| wanted.contains(s));
+        let Ok(entries) = std::fs::read_dir(self.dir.join("packages")) else {
+            return;
+        };
+        for p in entries.flatten().map(|e| e.path()) {
+            let keep = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| wanted.contains(s));
+            if is_installer(&p)
+                && !keep
+                && let Err(e) = std::fs::remove_file(&p)
+            {
+                tracing::warn!(error = %e, path = %p.display(), "deploy: removing unused package failed");
+            }
         }
     }
 
@@ -336,6 +433,7 @@ impl<C: Collector, R: Runner> Worker<C, R> {
                 return None;
             }
         };
+        self.prune_packages(&w.assignments);
         let mut items = self.software().await?;
         let mut sorted: Vec<&Assignment> = w.assignments.iter().collect();
         sorted.sort_by_key(|a| a.deployment_id);
@@ -352,7 +450,14 @@ impl<C: Collector, R: Runner> Worker<C, R> {
             self.report_interrupted(&client, a).await;
             let entry = self.state.entry_for(a.deployment_id, a.revision).clone();
             let installed = is_installed(&a.package.detect, &items);
-            match decide(a, installed, &entry, now) {
+            let plan = decide(a, installed, &entry, now);
+            if matches!(plan, Plan::Nothing | Plan::ReportCompliant) {
+                // 已符合：之後又要安裝（例如被使用者移除）時重新起算等待時間
+                self.state
+                    .entry_for(a.deployment_id, a.revision)
+                    .waiting_since = None;
+            }
+            match plan {
                 Plan::Nothing => {}
                 Plan::Removed => {
                     let attempts = entry.attempts;
@@ -386,8 +491,13 @@ impl<C: Collector, R: Runner> Worker<C, R> {
                     if let Some(t) = self.execute(w, &client, a, now).await {
                         wake(t, &mut next);
                     }
-                    // 安裝／移除可能改變其他指派的偵測結果
-                    if let Some(fresh) = self.software().await {
+                    // 安裝／移除可能改變其他指派的偵測結果（只是在等維護時段就不必重讀）
+                    let ran = self
+                        .state
+                        .entry_for(a.deployment_id, a.revision)
+                        .last_attempt
+                        != entry.last_attempt;
+                    if ran && let Some(fresh) = self.software().await {
                         items = fresh;
                     }
                 }
@@ -583,6 +693,7 @@ impl<C: Collector, R: Runner> Worker<C, R> {
         a: &Assignment,
         now: time::OffsetDateTime,
     ) -> Option<time::OffsetDateTime> {
+        let began = time::OffsetDateTime::now_utc();
         let spec = &a.package;
         let ext = match spec.kind {
             PackageKind::Msi => "msi",
@@ -629,6 +740,12 @@ impl<C: Collector, R: Runner> Worker<C, R> {
         };
         // MSI 以 ProductCode 移除，不需要下載
         let needs_file = a.action == DeployAction::Install || spec.kind == PackageKind::Exe;
+        // 維護時段外：先下載好，時段開始就能直接安裝。等待期間已驗證過的不重算雜湊
+        if let Gate::Closed(next) = self.gate(w, a, now)
+            && (!needs_file || (self.ready.contains(&sha) && file.exists()))
+        {
+            return next;
+        }
         if needs_file && !verified(&file, spec).await {
             match self.download(w, client, spec, &file).await {
                 Ok(()) => {}
@@ -648,6 +765,17 @@ impl<C: Collector, R: Runner> Worker<C, R> {
                 }
             }
         }
+        // 下載可能花了很久：執行前重新判斷，剩餘時間不夠就等下一個時段
+        let elapsed = time::OffsetDateTime::now_utc() - began;
+        if let Gate::Closed(next) = self.gate(w, a, now + elapsed) {
+            self.ready.insert(sha);
+            tracing::info!(
+                deployment_id = a.deployment_id,
+                "deploy: package ready; waiting for the maintenance window"
+            );
+            return next;
+        }
+        self.ready.remove(&sha);
         // 執行前先記下這次嘗試並存檔：安裝途中服務被停止或電腦重開機時，
         // 下次啟動不會立刻再執行（避免重開機迴圈），且仍受次數上限與自動暫停約束
         let prev = self.state.entry_for(a.deployment_id, a.revision).clone();
@@ -720,6 +848,11 @@ impl<C: Collector, R: Runner> Worker<C, R> {
         }
         None
     }
+}
+
+/// 套件目錄裡的安裝檔
+fn is_installer(p: &Path) -> bool {
+    p.extension().is_some_and(|x| x == "msi" || x == "exe")
 }
 
 /// 本機已有的檔案大小與 SHA-256 都相符（例如上次遇到 1618 保留下來的）

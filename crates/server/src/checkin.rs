@@ -57,21 +57,6 @@ pub async fn checkin(
         settings = s.overrides.apply(settings);
     }
 
-    st.heartbeat.record(
-        device.device_id,
-        HotFields {
-            seen_at: now,
-            ip: req.ip_addresses.first().cloned(),
-            ips: crate::heartbeat::valid_ips(&req.ip_addresses),
-            logged_on_user: req.logged_on_user.clone(),
-            boot_time,
-            agent_version: req.agent_version.clone(),
-            section_errors: serde_json::to_value(&req.section_errors).expect("serializable"),
-            // 上限 7 天，不會溢位
-            checkin_secs: settings.checkin_interval_secs as i32,
-        },
-    );
-
     let rows: Vec<(String, String)> =
         sqlx::query_as("SELECT section, hash FROM inventory_sections WHERE device_id = $1")
             .bind(device.device_id)
@@ -91,6 +76,28 @@ pub async fn checkin(
         .bind(device.device_id)
         .fetch_one(&st.pool)
         .await?;
+    // 維護時段：依裝置的當地時間；舊版 Agent 沒回報時區差，用伺服器的時區
+    let windows = st.maintenance.get_throttled(&st.pool).await?;
+    let window = windows.window_for(group_id);
+    let utc_offset = crate::maintenance::valid_offset(req.utc_offset_minutes);
+    let local = crate::maintenance::local_time(now, utc_offset, st.display_offset);
+    let in_window = window.is_some_and(|w| w.is_open(local));
+    st.heartbeat.record(
+        device.device_id,
+        HotFields {
+            seen_at: now,
+            ip: req.ip_addresses.first().cloned(),
+            ips: crate::heartbeat::valid_ips(&req.ip_addresses),
+            logged_on_user: req.logged_on_user.clone(),
+            boot_time,
+            agent_version: req.agent_version.clone(),
+            section_errors: serde_json::to_value(&req.section_errors).expect("serializable"),
+            // 上限 7 天，不會溢位
+            checkin_secs: settings.checkin_interval_secs as i32,
+            utc_offset,
+            in_window,
+        },
+    );
     // Agent 回報的信任公鑰：只保留格式正確的，最多 16 把；有變才寫入。
     // 伺服器只拿來顯示與預先檢查簽章，Agent 的判斷不受影響
     let mut keys: Vec<String> = req
@@ -142,14 +149,19 @@ pub async fn checkin(
         );
     }
     let commands = if status == "active" {
-        crate::commands::api::pending_for(&st.pool, device.device_id).await?
+        crate::commands::api::pending_for(&st.pool, device.device_id, in_window).await?
     } else {
         vec![]
     };
     // 派送、更新原則、登錄檔查詢、套件來源都只適用 Windows；Linux 一律回傳「空」與其 hash
     let (deployments, update_policy, package_source) = if status == "active" && !is_linux {
+        let mut assignments = deploy.assignments_for(group_id);
+        // 舊版 Agent 不認得維護時段，收到就會安裝：時段外不下發，緊急派送例外
+        if utc_offset.is_none() && !in_window && window.is_some_and(|w| w.spec.deploy) {
+            assignments.retain(|a| a.ignore_maintenance);
+        }
         (
-            deploy.assignments_for(group_id),
+            assignments,
             updates.policy_for(group_id),
             site.and_then(|s| s.source.clone()),
         )
@@ -183,6 +195,9 @@ pub async fn checkin(
         supports_event_push: true,
         request_timeout_secs: site.and_then(|s| s.overrides.request_timeout),
         events_ack,
+        maintenance: window
+            .filter(|_| status == "active" && utc_offset.is_some())
+            .map(|w| w.spec.clone()),
     }))
 }
 
