@@ -143,8 +143,9 @@ pub async fn load(pool: &PgPool) -> Result<WindowSet, sqlx::Error> {
     let generation: i64 = sqlx::query_scalar(WindowSet::GENERATION_SQL)
         .fetch_one(&mut *tx)
         .await?;
-    let rows: Vec<(i64, String, String, bool, Option<i32>)> = sqlx::query_as(
-        "SELECT id, name, rules::text, applies_deploy, give_up_days FROM maintenance_windows",
+    let rows: Vec<(i64, String, String, bool, Option<i32>, bool)> = sqlx::query_as(
+        "SELECT id, name, rules::text, applies_deploy, give_up_days, auto_reboot \
+         FROM maintenance_windows",
     )
     .fetch_all(&mut *tx)
     .await?;
@@ -155,10 +156,11 @@ pub async fn load(pool: &PgPool) -> Result<WindowSet, sqlx::Error> {
     tx.commit().await?;
     let windows: HashMap<i64, Arc<Window>> = rows
         .into_iter()
-        .map(|(id, name, rules, deploy, give_up)| {
+        .map(|(id, name, rules, deploy, give_up, auto_reboot)| {
             let spec = Maintenance {
                 rules: parse_rules(id, &rules),
                 deploy,
+                auto_reboot,
                 give_up_days: give_up.and_then(|d| u32::try_from(d).ok()),
             };
             (id, Arc::new(Window { id, name, spec }))

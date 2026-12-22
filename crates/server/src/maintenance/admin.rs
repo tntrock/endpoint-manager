@@ -16,6 +16,8 @@ pub struct WindowInput {
     pub rules: Vec<Rule>,
     pub applies_deploy: bool,
     pub give_up_days: Option<i32>,
+    /// 時段內需要重新開機時自動重新開機
+    pub auto_reboot: bool,
     pub groups: Vec<i64>,
 }
 
@@ -69,14 +71,14 @@ type Locked = (String, serde_json::Value, i32);
 
 /// 鎖住時段並回傳 (名稱, 稽核用的內容, revision)
 async fn lock(conn: &mut PgConnection, id: i64) -> anyhow::Result<Locked> {
-    let row: Option<(String, String, bool, Option<i32>, i32)> = sqlx::query_as(
-        "SELECT name, rules::text, applies_deploy, give_up_days, revision \
+    let row: Option<(String, String, bool, Option<i32>, bool, i32)> = sqlx::query_as(
+        "SELECT name, rules::text, applies_deploy, give_up_days, auto_reboot, revision \
          FROM maintenance_windows WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
     .fetch_optional(&mut *conn)
     .await?;
-    let (name, rules, deploy, give_up, revision) =
+    let (name, rules, deploy, give_up, auto_reboot, revision) =
         row.ok_or_else(|| CmdError::NotFound("維護時段不存在".into()))?;
     let groups: Vec<i64> = sqlx::query_scalar(
         "SELECT group_id FROM maintenance_window_groups WHERE window_id = $1 ORDER BY group_id",
@@ -87,7 +89,8 @@ async fn lock(conn: &mut PgConnection, id: i64) -> anyhow::Result<Locked> {
     let old = json!({
         "name": name,
         "rules": serde_json::from_str::<serde_json::Value>(&rules).unwrap_or_default(),
-        "applies_deploy": deploy, "give_up_days": give_up, "groups": groups,
+        "applies_deploy": deploy, "give_up_days": give_up,
+        "auto_reboot": auto_reboot, "groups": groups,
     });
     Ok((name, old, revision))
 }
@@ -143,7 +146,7 @@ fn name_taken(e: sqlx::Error) -> anyhow::Error {
 fn audit_detail(id: i64, i: &WindowInput, rules: &[Rule], groups: &[i64]) -> serde_json::Value {
     json!({
         "id": id, "rules": rules, "applies_deploy": i.applies_deploy,
-        "give_up_days": i.give_up_days, "groups": groups,
+        "give_up_days": i.give_up_days, "auto_reboot": i.auto_reboot, "groups": groups,
     })
 }
 
@@ -151,14 +154,15 @@ pub async fn create(pool: &PgPool, i: &WindowInput, actor: &str) -> anyhow::Resu
     let (name, rules, groups) = validate(i)?;
     let mut tx = pool.begin().await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO maintenance_windows (name, rules, applies_deploy, give_up_days, created_by) \
-         VALUES ($1, $2::jsonb, $3, $4, $5) RETURNING id",
+        "INSERT INTO maintenance_windows (name, rules, applies_deploy, give_up_days, created_by, \
+           auto_reboot) VALUES ($1, $2::jsonb, $3, $4, $5, $6) RETURNING id",
     )
     .bind(&name)
     .bind(serde_json::to_string(&rules)?)
     .bind(i.applies_deploy)
     .bind(i.give_up_days)
     .bind(actor)
+    .bind(i.auto_reboot)
     .fetch_one(&mut *tx)
     .await
     .map_err(name_taken)?;
@@ -194,13 +198,14 @@ pub async fn update(
     let (name, rules, groups) = validate(i)?;
     sqlx::query(
         "UPDATE maintenance_windows SET name = $2, rules = $3::jsonb, applies_deploy = $4, \
-           give_up_days = $5, revision = revision + 1, updated_at = now() WHERE id = $1",
+           give_up_days = $5, auto_reboot = $6, revision = revision + 1, updated_at = now() WHERE id = $1",
     )
     .bind(id)
     .bind(&name)
     .bind(serde_json::to_string(&rules)?)
     .bind(i.applies_deploy)
     .bind(i.give_up_days)
+    .bind(i.auto_reboot)
     .execute(&mut *tx)
     .await
     .map_err(name_taken)?;

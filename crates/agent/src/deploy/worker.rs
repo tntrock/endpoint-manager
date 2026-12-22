@@ -23,6 +23,7 @@ use super::state::DeployState;
 use crate::backoff::{jitter, with_jitter};
 use crate::client::{ClientError, Connection, DownloadError, ServerClient};
 use crate::collector::Collector;
+use crate::reboot::Activity;
 
 /// 安裝程式執行上限
 pub const EXEC_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -250,13 +251,15 @@ pub struct Worker<C: Collector, R: Runner> {
     source: Option<DownloadSource>,
     /// 信任的簽章公鑰；非空時只執行有效簽章的套件
     signing_keys: Vec<String>,
+    /// 與自動重新開機協調
+    activity: Arc<Activity>,
     /// 當地時間（測試時替換）
     local_now: LocalClock,
     /// 時段外已下載並驗證過的安裝檔（SHA-256）：等待期間不必每次重算雜湊
     ready: HashSet<String>,
 }
 
-type LocalClock = Arc<dyn Fn() -> time::PrimitiveDateTime + Send + Sync>;
+pub type LocalClock = Arc<dyn Fn() -> time::PrimitiveDateTime + Send + Sync>;
 
 /// 維護時段的判斷結果
 enum Gate {
@@ -302,9 +305,17 @@ impl<C: Collector, R: Runner> Worker<C, R> {
             cache_paused_until: None,
             source: None,
             signing_keys: vec![],
+            activity: Arc::default(),
             local_now: Arc::new(crate::localtime::now),
             ready: HashSet::new(),
         }
+    }
+
+    /// 與自動重新開機的背景工作共用；帶入上次還沒處理的重新開機要求
+    pub fn with_activity(mut self, activity: Arc<Activity>) -> Self {
+        activity.set_install_reboot(self.state.reboot_at);
+        self.activity = activity;
+        self
     }
 
     /// 測試用：指定當地時間
@@ -426,6 +437,10 @@ impl<C: Collector, R: Runner> Worker<C, R> {
         w: &Work,
         now: time::OffsetDateTime,
     ) -> Option<time::OffsetDateTime> {
+        // 整輪算一項工作：中間的空檔不會被拿來重新開機。已排定重新開機時不開始
+        let Some(_busy) = self.activity.enter_install() else {
+            return Some(now + crate::reboot::CHECK_EVERY);
+        };
         let client = match w.server.client() {
             Ok(c) => c,
             Err(e) => {
@@ -627,6 +642,11 @@ impl<C: Collector, R: Runner> Worker<C, R> {
         exit_code: i32,
         now: time::OffsetDateTime,
     ) {
+        if status == DeployStatus::RebootRequired {
+            let at = time::OffsetDateTime::now_utc();
+            self.state.reboot_at = Some(at);
+            self.activity.set_install_reboot(Some(at));
+        }
         let e = self.state.entry_for(a.deployment_id, a.revision);
         let attempts = e.attempts;
         // 成功後重新計算：之後被使用者移除時還能再裝（24 小時內最多 MAX_REINSTALLS 次）

@@ -1474,6 +1474,7 @@ mod deploy {
             }],
             deploy: true,
             give_up_days,
+            auto_reboot: false,
         })
     }
 
@@ -1590,6 +1591,18 @@ mod deploy {
             worker.pass_at(&w, start + time::Duration::days(days)).await;
             assert_eq!(runner.runs.load(Ordering::SeqCst), runs, "第 {days} 天");
         }
+    }
+
+    /// 安裝要求重新開機：告訴自動重新開機的工作，Agent 重新啟動後也記得
+    #[sqlx::test(migrations = false)]
+    async fn install_reboot_is_remembered(pool: PgPool) {
+        let e = env(pool, 1).await;
+        let (_a, mut worker, _runner, w, d) = setup(&e, 3010, true).await;
+        worker.pass(&w).await;
+        assert_eq!(status(&e, d).await.unwrap().0, "reboot_required");
+        assert!(worker.state().reboot_at.is_some());
+        let state = endpoint_agent::deploy::state::DeployState::load(e.dir.path());
+        assert!(state.reboot_at.is_some());
     }
 
     /// 撤銷派送後，等待中先下載的安裝檔要刪掉

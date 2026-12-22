@@ -49,10 +49,13 @@ pub async fn run(dir: &Path, shutdown: watch::Receiver<bool>) -> anyhow::Result<
     let (deploy_tx, deploy_rx) = watch::channel(None);
     let (updates_tx, updates_rx) = watch::channel(None);
     let (commands_tx, commands_rx) = watch::channel(None);
+    let (maintenance_tx, maintenance_rx) = watch::channel(None);
     let agent = Agent::new(dir, collect::WindowsCollector)?
         .with_deploy(deploy_tx)
         .with_updates(updates_tx)
-        .with_commands(commands_tx);
+        .with_commands(commands_tx)
+        .with_maintenance(maintenance_tx);
+    let activity = std::sync::Arc::new(crate::reboot::Activity::default());
     let deploy_nudge = std::sync::Arc::new(tokio::sync::Notify::new());
     let updates_nudge = std::sync::Arc::new(tokio::sync::Notify::new());
     // 有界：登錄檔大量變動時多餘的觸發直接丟棄（排程本來就會合併同一區段）
@@ -73,20 +76,32 @@ pub async fn run(dir: &Path, shutdown: watch::Receiver<bool>) -> anyhow::Result<
             std::sync::Arc::new(collect::WindowsCollector),
             ProcessRunner,
         )
-        .with_signing_keys(signing_keys.clone()),
+        .with_signing_keys(signing_keys.clone())
+        .with_activity(activity.clone()),
         deploy_rx,
         shutdown.clone(),
         deploy_nudge.clone(),
     ));
-    tokio::spawn(run_command_worker(
-        CommandWorker::new(
+    let host = std::sync::Arc::new(commands::WindowsHost {
+        triggers: tx.clone(),
+        nudges: vec![deploy_nudge, updates_nudge],
+    });
+    tokio::spawn(crate::reboot::run(
+        crate::reboot::RebootWorker::new(
             dir,
-            std::sync::Arc::new(commands::WindowsHost {
-                triggers: tx.clone(),
-                nudges: vec![deploy_nudge, updates_nudge],
-            }),
-        )
-        .with_signing_keys(signing_keys),
+            std::sync::Arc::new(collect::WindowsCollector),
+            std::sync::Arc::new(wupolicy::RegistryHost::machine()),
+            host.clone(),
+            activity.clone(),
+            agent.journal(),
+        ),
+        maintenance_rx,
+        shutdown.clone(),
+    ));
+    tokio::spawn(run_command_worker(
+        CommandWorker::new(dir, host)
+            .with_signing_keys(signing_keys)
+            .with_activity(activity),
         commands_rx,
         shutdown.clone(),
     ));

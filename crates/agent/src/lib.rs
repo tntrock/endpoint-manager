@@ -20,6 +20,7 @@ pub mod netwatch;
 pub mod network;
 pub mod oslog;
 pub mod permissions;
+pub mod reboot;
 pub mod regvalue;
 pub mod sanitize;
 pub mod schedule;
