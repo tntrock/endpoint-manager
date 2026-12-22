@@ -8,8 +8,8 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!file) return;
     var status = document.getElementById('import-status');
     var button = form.querySelector('button');
-    if (file.size > 64 * 1024 * 1024) {
-      status.textContent = '檔案超過 64 MiB 上限';
+    if (file.size > 16 * 1024 * 1024) {
+      status.textContent = '檔案超過 16 MiB 上限';
       return;
     }
     button.disabled = true;

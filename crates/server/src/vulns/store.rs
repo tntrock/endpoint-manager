@@ -15,9 +15,9 @@ use super::{Fix, KEEP_DAYS, Product, Severity, Vuln, VulnSet, valid_cve};
 
 /// 匯入檔的格式版本
 const FORMAT: u32 = 1;
-/// 匯入檔壓縮後與解壓縮後的上限（24 個月實際約 3 MB／60 MB）
-pub const MAX_BUNDLE_BYTES: usize = 64 * 1024 * 1024;
-const MAX_BUNDLE_JSON: u64 = 512 * 1024 * 1024;
+/// 匯入檔壓縮後與解壓縮後的上限（24 個月實際約 0.2 MB／5 MB）
+pub const MAX_BUNDLE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_BUNDLE_JSON: u64 = 128 * 1024 * 1024;
 
 /// 一次匯入的資料。自動更新只帶有改變的部分，離線匯入檔帶全部
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

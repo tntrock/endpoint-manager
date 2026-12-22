@@ -293,6 +293,7 @@ pub fn product_label(p: Product) -> String {
         (false, 10240) => "Windows 10 1507",
         (false, 14393) => "Windows 10 1607",
         (false, 17763) => "Windows 10 1809",
+        (false, 19043) => "Windows 10 21H1",
         (false, 19044) => "Windows 10 21H2",
         (false, 19045) => "Windows 10 22H2",
         (false, 22621) => "Windows 11 22H2",

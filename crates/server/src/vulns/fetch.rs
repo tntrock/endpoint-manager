@@ -10,7 +10,7 @@ use super::msrc::{self, Doc, DocInfo};
 use super::store::{self, Bundle};
 use super::{KEEP_DAYS, kev};
 
-/// 單一檔案的上限（微軟最大的一份約 25 MB）
+/// 單一檔案的上限（微軟最大的一份約 50 MB）
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -19,7 +19,7 @@ const POLL: Duration = Duration::from_secs(30);
 /// 失敗後多久再試
 const RETRY: time::Duration = time::Duration::hours(1);
 /// 這麼近的文件每次都檢查，更早的一週一次：
-/// 微軟幾乎每天都改版舊文件，每次全部重抓約 600 MB
+/// 微軟幾乎每天都改版舊文件，每次全部重抓約 300 MB
 const RECENT_DAYS: i64 = 92;
 const OLD_EVERY: time::Duration = time::Duration::days(7);
 

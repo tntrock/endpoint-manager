@@ -407,6 +407,19 @@ async fn pages_show_affected_devices(pool: PgPool) {
         "{html}"
     );
 
+    sqlx::query("UPDATE devices SET os_ubr = 40 WHERE id = $1")
+        .bind(eol)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let (_, html) = s.page(&admin, &tab(eol)).await;
+    assert!(
+        html.contains("至少 1 個漏洞沒修")
+            && html.contains("請升級到支援中")
+            && !html.contains("可以全部修好"),
+        "{html}"
+    );
+
     // 資料過舊
     sqlx::query("UPDATE vuln_feeds SET ok_at = now() - interval '8 days'")
         .execute(&s.pool)

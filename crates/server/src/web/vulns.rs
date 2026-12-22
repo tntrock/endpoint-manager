@@ -415,6 +415,7 @@ struct DeviceTab {
     state: &'static str,
     /// 資料只有 24 個月：可能有更早的漏洞沒列出來
     at_least: bool,
+    unsupported: bool,
     current: String,
     total: usize,
     critical: usize,
@@ -444,8 +445,10 @@ pub async fn device_tab(st: &AppState, id: Uuid) -> Result<Response, AppError> {
             VulnState::NoFeed => "",
             other => other.label(),
         },
-        // 資料裡這個版本的每一個修正都還沒裝
-        at_least: known.is_some_and(|b| b.fixes.len() == a.open.len()),
+        unsupported: a.state == VulnState::Unsupported,
+        // 資料裡這個版本的每一個修正都還沒裝，或停止支援後就沒有資料
+        at_least: a.state == VulnState::Unsupported
+            || known.is_some_and(|b| b.fixes.len() == a.open.len()),
         current: version
             .map(|(p, u)| format!("{}（{}.{u}）", product_label(p), p.build))
             .unwrap_or_default(),
@@ -584,7 +587,7 @@ pub async fn fetch_now(
     Ok(Redirect::to("/vulnerabilities/sources").into_response())
 }
 
-/// 同時只處理一個匯入檔：解壓縮後可能有幾百 MB
+/// 同時只處理一個匯入檔：解壓縮後上限 128 MB
 static IMPORT_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 /// 匯入 `vuln-fetch` 產生的檔案（PUT 原始內容）

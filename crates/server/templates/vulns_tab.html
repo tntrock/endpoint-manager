@@ -1,7 +1,7 @@
 {% if !notice.is_empty() %}<div class="notice" role="status">{{ notice }}</div>{% endif %}
 {% if !state.is_empty() %}<div class="notice" role="status">{{ state }}{% if total == 0 %}，無法判斷有沒有漏洞{% endif %}。</div>{% endif %}
 {% if total > 0 %}
-<p><b>{% if at_least %}至少 {% endif %}{{ total }} 個漏洞沒修</b>（重大 {{ critical }}、已遭利用 {{ exploited }}）。更新到 <b class="num">{{ target }}</b>{% if !target_kb.is_empty() %}（<a href="https://support.microsoft.com/help/{{ target_kb }}" target="_blank" rel="noopener noreferrer">KB{{ target_kb }}</a>）{% endif %}以上可以全部修好。</p>
+<p><b>{% if at_least %}至少 {% endif %}{{ total }} 個漏洞沒修</b>（重大 {{ critical }}、已遭利用 {{ exploited }}）。{% if unsupported %}停止支援後的漏洞不會列在這裡，請升級到支援中的 Windows 版本。{% else %}更新到 <b class="num">{{ target }}</b>{% if !target_kb.is_empty() %}（<a href="https://support.microsoft.com/help/{{ target_kb }}" target="_blank" rel="noopener noreferrer">KB{{ target_kb }}</a>）{% endif %}以上可以全部修好。{% endif %}</p>
 <table id="vulns">
   <tr><th>CVE</th><th>標題</th><th>嚴重程度</th><th>CISA 期限</th><th>修正發佈</th><th>修正版號</th></tr>
   {% for r in rows %}<tr>
