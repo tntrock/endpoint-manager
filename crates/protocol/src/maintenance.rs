@@ -91,23 +91,39 @@ pub struct Maintenance {
     /// 等了這麼多天都沒遇到時段就不再等
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub give_up_days: Option<u32>,
+    /// 時段內需要重新開機時自動重新開機
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_reboot: bool,
 }
 
-/// 目前所在時段的結束時間（多條規則重疊時取最晚的）
-pub fn current_end(rules: &[Rule], now: PrimitiveDateTime) -> Option<PrimitiveDateTime> {
+/// 目前所在時段的起訖。重疊或相連的時段合併成一個
+pub fn current(
+    rules: &[Rule],
+    now: PrimitiveDateTime,
+) -> Option<(PrimitiveDateTime, PrimitiveDateTime)> {
     let today = now.date();
-    rules
-        .iter()
-        .flat_map(|r| {
-            // 最長 12 小時：只可能是今天或昨天開始的
-            [today.previous_day(), Some(today)]
-                .into_iter()
-                .flatten()
-                .filter_map(|d| r.occurrence(d))
-        })
-        .filter(|(start, end)| *start <= now && now < *end)
-        .map(|(_, end)| end)
-        .max()
+    // 最長 12 小時：從昨天到明天開始的就夠了
+    let near: Vec<_> = [today.previous_day(), Some(today), today.next_day()]
+        .into_iter()
+        .flatten()
+        .flat_map(|d| rules.iter().filter_map(move |r| r.occurrence(d)))
+        .collect();
+    let mut span = *near.iter().find(|(s, e)| *s <= now && now < *e)?;
+    loop {
+        let merged = near
+            .iter()
+            .filter(|(s, e)| *s <= span.1 && span.0 <= *e)
+            .fold(span, |a, b| (a.0.min(b.0), a.1.max(b.1)));
+        if merged == span {
+            return Some(span);
+        }
+        span = merged;
+    }
+}
+
+/// 目前所在時段的結束時間
+pub fn current_end(rules: &[Rule], now: PrimitiveDateTime) -> Option<PrimitiveDateTime> {
+    current(rules, now).map(|(_, end)| end)
 }
 
 /// 現在可以開始新的工作：在時段內，而且剩餘時間夠
@@ -228,6 +244,22 @@ mod tests {
             current_end(&r, datetime!(2026-12-22 01:30)),
             Some(datetime!(2026-12-22 05:00))
         );
+    }
+
+    #[test]
+    fn current_merges_touching_windows() {
+        // 00:00–01:00、01:00–03:00、02:00–04:00 是同一段；22:00–23:00 不相連
+        let r = [
+            week(&[2], 60, 120),
+            week(&[2], 0, 60),
+            week(&[2], 120, 120),
+            week(&[2], 22 * 60, 60),
+        ];
+        let all = (datetime!(2026-12-22 00:00), datetime!(2026-12-22 04:00));
+        assert_eq!(current(&r, datetime!(2026-12-22 00:50)), Some(all));
+        assert_eq!(current(&r, datetime!(2026-12-22 03:59)), Some(all));
+        assert_eq!(current(&r, datetime!(2026-12-22 04:00)), None);
+        assert!(is_open(&r, datetime!(2026-12-22 00:55)));
     }
 
     #[test]

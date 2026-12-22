@@ -39,6 +39,9 @@ pub const FORGET_AFTER_DAYS: i64 = 30;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DeployState {
+    /// 最後一次安裝要求重新開機（結束碼 3010／1641）的時間
+    #[serde(with = "protocol::timefmt::rfc3339_option", default)]
+    pub reboot_at: Option<time::OffsetDateTime>,
     pub entries: BTreeMap<i64, Entry>,
 }
 

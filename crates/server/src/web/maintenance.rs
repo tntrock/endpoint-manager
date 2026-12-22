@@ -53,6 +53,7 @@ pub struct ListRow {
     pub next: String,
     pub deploy: bool,
     pub give_up: Option<i32>,
+    pub auto_reboot: bool,
     pub devices: i64,
     /// 還不認得維護時段的舊版 Agent
     pub old_agents: i64,
@@ -65,7 +66,17 @@ struct ListPage {
     rows: Vec<ListRow>,
 }
 
-type ListDbRow = (i64, String, String, bool, Option<i32>, String, i64, i64);
+type ListDbRow = (
+    i64,
+    String,
+    String,
+    bool,
+    Option<i32>,
+    String,
+    i64,
+    i64,
+    bool,
+);
 
 fn parse_rules(json: &str) -> Vec<Rule> {
     serde_json::from_str(json).unwrap_or_default()
@@ -82,7 +93,8 @@ pub async fn list(
     let rows: Vec<ListDbRow> = sqlx::query_as(
         "SELECT w.id, w.name, w.rules::text, w.applies_deploy, w.give_up_days, \
                 string_agg(g.name, '、' ORDER BY g.name), \
-                coalesce(sum(c.devices), 0)::bigint, coalesce(sum(c.old), 0)::bigint \
+                coalesce(sum(c.devices), 0)::bigint, coalesce(sum(c.old), 0)::bigint, \
+                w.auto_reboot \
          FROM maintenance_windows w \
          JOIN maintenance_window_groups x ON x.window_id = w.id \
          JOIN device_groups g ON g.id = x.group_id \
@@ -103,7 +115,7 @@ pub async fn list(
         rows: rows
             .into_iter()
             .map(
-                |(id, name, rules, deploy, give_up, groups, devices, old_agents)| {
+                |(id, name, rules, deploy, give_up, groups, devices, old_agents, auto_reboot)| {
                     let rules = parse_rules(&rules);
                     ListRow {
                         id,
@@ -113,6 +125,7 @@ pub async fn list(
                         next: next_text(&rules, now),
                         deploy,
                         give_up,
+                        auto_reboot,
                         devices,
                         old_agents,
                     }
@@ -218,6 +231,7 @@ pub struct FormFields {
     pub rules: Vec<RuleFields>,
     pub deploy: bool,
     pub give_up_days: String,
+    pub auto_reboot: bool,
     /// 編輯表單開啟時的 revision（同時編輯時後送出的回 409）
     pub revision: String,
 }
@@ -237,6 +251,7 @@ fn parse_form(raw: &[u8]) -> (Submitted, FormFields) {
         rules: vec![RuleFields::default(); MAX_RULES],
         deploy: false,
         give_up_days: String::new(),
+        auto_reboot: false,
         revision: String::new(),
     };
     for (k, v) in form_urlencoded::parse(raw) {
@@ -247,6 +262,7 @@ fn parse_form(raw: &[u8]) -> (Submitted, FormFields) {
             "name" => f.name = v,
             "groups" => f.groups.extend(v.parse::<i64>().ok()),
             "deploy" => f.deploy = v == "1",
+            "auto_reboot" => f.auto_reboot = v == "1",
             "give_up_days" => f.give_up_days = v,
             "revision" => f.revision = v,
             // r{第幾條}_{欄位}
@@ -294,6 +310,7 @@ impl FormFields {
             } else {
                 Some(give_up.parse().map_err(|_| "等待天數必須是 7–90 天")?)
             },
+            auto_reboot: self.auto_reboot,
             groups: self.groups.clone(),
         })
     }
@@ -353,6 +370,7 @@ pub async fn new_form(
         rules: vec![],
         deploy: true,
         give_up_days: String::new(),
+        auto_reboot: false,
         revision: String::new(),
     };
     let page = form_page(&st, &s, None, f, false, None)
@@ -438,15 +456,15 @@ pub async fn edit_form(
     Path(id): Path<i64>,
 ) -> Result<Response, Response> {
     platform(&s)?;
-    let row: Option<(String, String, bool, Option<i32>, i32)> = sqlx::query_as(
-        "SELECT name, rules::text, applies_deploy, give_up_days, revision \
+    let row: Option<(String, String, bool, Option<i32>, i32, bool)> = sqlx::query_as(
+        "SELECT name, rules::text, applies_deploy, give_up_days, revision, auto_reboot \
          FROM maintenance_windows WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(&st.pool)
     .await
     .map_err(db_error)?;
-    let Some((name, rules, deploy, give_up, revision)) = row else {
+    let Some((name, rules, deploy, give_up, revision, auto_reboot)) = row else {
         return Err(not_found());
     };
     let groups: Vec<i64> =
@@ -464,6 +482,7 @@ pub async fn edit_form(
             .collect(),
         deploy,
         give_up_days: give_up.map(|d| d.to_string()).unwrap_or_default(),
+        auto_reboot,
         revision: revision.to_string(),
     };
     let page = form_page(&st, &s, Some(id), f, false, None)

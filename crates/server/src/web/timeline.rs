@@ -236,6 +236,15 @@ pub async fn events(
     .await?;
     full(net.len(), net.last().map(|r| r.0));
     out.extend(net.into_iter().filter_map(|(at, kind, data)| {
+        if kind == protocol::AgentEvent::MAINTENANCE_REBOOT {
+            return Some(Event {
+                at,
+                kind: "info",
+                title: "維護時段：自動重新開機".into(),
+                detail: reboot_detail(&data),
+                tab: Some("updates"),
+            });
+        }
         // Agent 的啟動與停止：只放值得注意的
         if crate::findings::lifecycle_notable(&kind, &data) {
             return Some(Event {
@@ -365,6 +374,25 @@ pub async fn events(
     Ok((out, floor.is_some()))
 }
 
+/// 維護時段自動重新開機的說明
+fn reboot_detail(data: &serde_json::Value) -> String {
+    let has = |r: &str| {
+        data["reasons"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|x| x == r))
+    };
+    let why: Vec<&str> = [("deploy", "軟體派送"), ("updates", "Windows 更新")]
+        .into_iter()
+        .filter(|(k, _)| has(k))
+        .map(|(_, l)| l)
+        .collect();
+    let notice = data["notice_minutes"].as_u64().unwrap_or(0);
+    format!(
+        "{}安裝後待重新開機；{notice} 分鐘前通知使用者",
+        why.join("、")
+    )
+}
+
 /// 依管理網頁時區的日期分組
 /// 網路事件的類別、標題與說明；不顯示的事件回 None
 fn net_event(kind: &str, data: &serde_json::Value) -> Option<(&'static str, String, String)> {
@@ -479,6 +507,16 @@ pub async fn more(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reboot_details() {
+        let d = serde_json::json!({"reasons": ["updates", "deploy"], "notice_minutes": 15});
+        assert_eq!(
+            super::reboot_detail(&d),
+            "軟體派送、Windows 更新安裝後待重新開機；15 分鐘前通知使用者"
+        );
+        super::reboot_detail(&serde_json::json!({}));
+    }
+
     use super::*;
 
     #[test]

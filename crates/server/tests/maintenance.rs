@@ -44,6 +44,7 @@ fn input(name: &str, rules: Vec<Rule>, groups: Vec<i64>) -> WindowInput {
         rules,
         applies_deploy: true,
         give_up_days: None,
+        auto_reboot: false,
         groups,
     }
 }
@@ -207,12 +208,39 @@ async fn old_agents_are_gated_new_agents_get_rules(pool: PgPool) {
     // 時段不套用到派送：舊版不受影響
     let off = WindowInput {
         applies_deploy: false,
+        auto_reboot: true,
         ..input("w", later(), vec![g])
     };
     admin::update(&s.pool, w, &off, Some(2), "admin")
         .await
         .unwrap();
     assert_eq!(ids(&checkin(&s, &a, None).await), [normal, urgent]);
+    let m = checkin(&s, &a, Some(TPE)).await.maintenance.unwrap();
+    assert!(m.auto_reboot && !m.deploy);
+
+    // 自動重新開機的事件出現在裝置的時間軸
+    let up = protocol::EventsUpload {
+        journal_id: uuid::Uuid::new_v4(),
+        events: vec![protocol::AgentEvent {
+            seq: 1,
+            at: time::OffsetDateTime::now_utc(),
+            kind: protocol::AgentEvent::MAINTENANCE_REBOOT.into(),
+            data: serde_json::json!({"reasons": ["updates"], "notice_minutes": 15}),
+        }],
+    };
+    let r = s
+        .client(Some(&a))
+        .post(s.url("/v1/events"))
+        .json(&up)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let c = s.admin_client().await;
+    let (_, html) = s
+        .page(&c, &format!("/devices/{}/tab/timeline", a.device_id))
+        .await;
+    assert!(html.contains("維護時段：自動重新開機"), "{html}");
 }
 
 #[sqlx::test(migrations = false)]
@@ -451,10 +479,19 @@ async fn pages_create_edit_delete_and_permissions(pool: PgPool) {
     let path = format!("/maintenance/{id}/edit");
     let (_, html) = s.page(&c, &path).await;
     assert!(html.contains(r#"name="revision" value="1""#) && html.contains(r#"value="23:00""#));
-    let edit = [&base[..], &[("revision", "1")]].concat();
+    assert!(!html.contains(r#"name="auto_reboot" value="1" checked"#));
+    let edit = [&base[..], &[("revision", "1"), ("auto_reboot", "1")]].concat();
     assert_eq!(post(&s, &c, &path, &edit).await.0, 303);
     assert_eq!(post(&s, &c, &path, &edit).await.0, 409);
     assert_eq!(post(&s, &c, "/maintenance/999/edit", &edit).await.0, 404);
+    let (_, html) = s.page(&c, &path).await;
+    assert!(html.contains(r#"name="auto_reboot" value="1" checked"#));
+    assert!(
+        s.page(&c, "/maintenance")
+            .await
+            .1
+            .contains("<br>自動重新開機")
+    );
     // 使用中的群組不能刪除
     let e = endpoint_server::groups::delete(&s.pool, tp, "admin")
         .await

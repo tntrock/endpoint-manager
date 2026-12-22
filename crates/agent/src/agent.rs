@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use protocol::maintenance::Maintenance;
 use protocol::{
     CheckinRequest, CheckinResponse, CollectionIntervals, EnrollRequest, InventoryPayload,
     InventoryUpload, RegistryQuery, RenewRequest, SCHEMA_VERSION, Section,
@@ -116,6 +117,8 @@ pub struct Agent<C: Collector> {
     deploy_tx: Option<watch::Sender<Option<Work>>>,
     updates_tx: Option<watch::Sender<Option<UpdateWork>>>,
     commands_tx: Option<watch::Sender<Option<CommandWork>>>,
+    /// 維護時段：給自動重新開機的背景工作
+    maintenance_tx: Option<watch::Sender<Option<Maintenance>>>,
 }
 
 /// 錯誤訊息和上次不同才需要記錄（避免每分鐘重複寫入事件檢視器）。
@@ -183,6 +186,7 @@ impl<C: Collector> Agent<C> {
             deploy_tx: None,
             updates_tx: None,
             commands_tx: None,
+            maintenance_tx: None,
         })
     }
 
@@ -199,6 +203,11 @@ impl<C: Collector> Agent<C> {
 
     pub fn with_commands(mut self, tx: watch::Sender<Option<CommandWork>>) -> Self {
         self.commands_tx = Some(tx);
+        self
+    }
+
+    pub fn with_maintenance(mut self, tx: watch::Sender<Option<Maintenance>>) -> Self {
+        self.maintenance_tx = Some(tx);
         self
     }
 
@@ -561,6 +570,9 @@ impl<C: Collector> Agent<C> {
                 *cur = work;
                 changed
             });
+        }
+        if let Some(tx) = &self.maintenance_tx {
+            tx.send_replace(resp.maintenance.clone());
         }
         if let Some(tx) = &self.commands_tx {
             // 只在指令清單（id）改變時喚醒 worker；連線資訊每次都更新

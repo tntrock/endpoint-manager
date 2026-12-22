@@ -14,6 +14,7 @@ use super::logic::{
 use super::state::{CommandsState, Entry};
 use crate::client::{ClientError, Connection, ServerClient};
 use crate::deploy::worker::{RunOutput, RunResult};
+use crate::reboot::Activity;
 
 /// 指令清單沒變時多久再檢查一次（補送還沒送出的結果）
 pub const RECHECK: Duration = Duration::from_secs(5 * 60);
@@ -59,6 +60,8 @@ pub struct CommandWorker<H: CommandHost> {
     state: CommandsState,
     /// 信任的簽章公鑰；非空時只執行有效簽章的腳本
     signing_keys: Vec<String>,
+    /// 腳本執行期間不自動重新開機
+    activity: Arc<Activity>,
 }
 
 fn ok(output: impl Into<String>) -> CommandResult {
@@ -92,7 +95,13 @@ impl<H: CommandHost> CommandWorker<H> {
             host,
             state: CommandsState::load(dir),
             signing_keys: vec![],
+            activity: Arc::default(),
         }
+    }
+
+    pub fn with_activity(mut self, activity: Arc<Activity>) -> Self {
+        self.activity = activity;
+        self
     }
 
     /// 設定信任的簽章公鑰（config.json 的 signing_keys）
@@ -216,7 +225,10 @@ impl<H: CommandHost> CommandWorker<H> {
                 }
                 return;
             }
-            CommandAction::Script => self.script(c).await,
+            CommandAction::Script => {
+                let _busy = self.activity.enter();
+                self.script(c).await
+            }
             CommandAction::Unknown => failed("不支援的指令"),
         };
         self.set_result(c.id, r.clone());

@@ -259,6 +259,8 @@ impl AgentEvent {
     pub const OS_SERVICE_STOPPED: &'static str = "os.service_stopped";
     /// 作業系統的稽核或系統紀錄被清除（data 是 [`OsLogCleared`]）
     pub const OS_LOG_CLEARED: &'static str = "os.log_cleared";
+    /// 維護時段內自動重新開機（data 是 `{"reasons": ["updates", "deploy"], "notice_minutes": 15}`）
+    pub const MAINTENANCE_REBOOT: &'static str = "maintenance.reboot";
 }
 
 /// `agent.started` 的資料

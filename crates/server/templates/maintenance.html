@@ -2,7 +2,7 @@
 {% import "_macros.html" as m %}
 {% block content %}
 <div class="page-head">
-  <div><h1>維護時段{% call m::help_btn("maintenance", "維護時段如何運作") %}{% endcall %}</h1><div class="sub">{% if nav.platform %}安裝軟體只在指定的時間進行{% else %}只顯示你管理範圍內群組的維護時段{% endif %}</div></div>
+  <div><h1>維護時段{% call m::help_btn("maintenance", "維護時段如何運作") %}{% endcall %}</h1><div class="sub">{% if nav.platform %}安裝軟體與重新開機只在指定的時間進行{% else %}只顯示你管理範圍內群組的維護時段{% endif %}</div></div>
   {% if nav.platform %}<div class="actions"><a class="btn primary" href="/maintenance/new">＋ 建立維護時段</a></div>{% endif %}
 </div>
 {% if rows.is_empty() %}{% call m::empty("還沒有維護時段", "沒有維護時段的群組，派送會馬上安裝") %}{% endcall %}{% else %}
@@ -13,7 +13,7 @@
     <td>{% if nav.platform %}<a href="/maintenance/{{ r.id }}/edit">{{ r.name }}</a>{% else %}{{ r.name }}{% endif %}</td>
     <td>{{ r.groups }}</td>
     <td>{% for t in r.times %}{{ t }}<br>{% endfor %}<span class="faint">{{ r.next }}</span></td>
-    <td>{% if r.deploy %}軟體派送{% if let Some(d) = r.give_up %}<span class="faint">等 {{ d }} 天就不再等</span>{% endif %}{% else %}<span class="muted">只有選擇等待的遠端指令</span>{% endif %}</td>
+    <td>{% if r.deploy %}軟體派送{% if let Some(d) = r.give_up %}<span class="faint">等 {{ d }} 天就不再等</span>{% endif %}{% else %}<span class="muted">只有選擇等待的遠端指令</span>{% endif %}{% if r.auto_reboot %}<br>自動重新開機{% endif %}</td>
     <td class="num">{{ r.devices }}</td>
     <td class="num">{% if r.old_agents > 0 %}<span class="tag warn">{{ r.old_agents }}</span>{% else %}0{% endif %}</td>
     {% if nav.platform %}<td><form class="inline" method="post" action="/maintenance/{{ r.id }}/delete" data-confirm="刪除後，這些群組等待中的派送會馬上安裝；等待中的遠端指令不會執行。確定刪除？"><input type="hidden" name="csrf" value="{{ nav.csrf }}"><button class="btn sm danger">刪除</button></form></td>{% endif %}
@@ -28,6 +28,7 @@
 <li>時間以每台裝置的當地時間為準，各地分公司可以共用。</li>
 <li>緊急的派送，建立時可以勾選「不等維護時段」。</li>
 <li>遠端指令預設馬上執行；重新開機、關機與腳本可以選擇等到維護時段。</li>
+<li>開啟「自動重新開機」時，時段內待重新開機的 Windows 會在 15 分鐘前通知使用者後重新開機；安裝或腳本進行中、剩不到 30 分鐘時不會。同一個時段最多一次，記在裝置的時間軸。</li>
 <li>一個群組只能屬於一個維護時段；沒有維護時段的群組不受影響。</li>
 </ul>
 <p>舊版 Agent 不認得維護時段，由伺服器在時段內才下發派送，時間以伺服器的時區計算，也不會先下載。「等太久就不再等」對舊版 Agent 無效。</p>
