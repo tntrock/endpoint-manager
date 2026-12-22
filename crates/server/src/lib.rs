@@ -42,6 +42,7 @@ pub mod tokens;
 pub mod totp;
 pub mod traffic;
 pub mod updates;
+pub mod vulns;
 pub mod web;
 
 use std::sync::Arc;
@@ -338,6 +339,7 @@ pub async fn serve(cfg: config::Config) -> anyhow::Result<()> {
     notify::worker::spawn(pool.clone(), state.notify.clone());
     retention::spawn(pool.clone(), state.metrics.clone());
     traffic::spawn(pool.clone(), state.traffic.clone());
+    vulns::fetch::spawn(pool.clone())?;
 
     let listener = tokio::net::TcpListener::bind(cfg.agent_listen).await?;
     tracing::info!(addr = %cfg.agent_listen, "agent API listening");

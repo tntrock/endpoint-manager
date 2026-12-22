@@ -100,6 +100,9 @@ pub struct ParamFields {
     pub acc_expires: bool,
     pub acc_sudo: bool,
     pub acc_autologon: bool,
+    /// 已知漏洞：`exploited` 或最低的嚴重程度
+    pub vu_scope: String,
+    pub vu_grace: String,
 }
 
 impl ParamFields {
@@ -191,6 +194,8 @@ pub fn parse_form(raw: &[u8]) -> RuleForm {
             "p_acc_guest" => f.p.acc_guest = v == "1",
             "p_acc_expires" => f.p.acc_expires = v == "1",
             "p_acc_sudo" => f.p.acc_sudo = v == "1",
+            "p_vu_scope" => f.p.vu_scope = v,
+            "p_vu_grace" => f.p.vu_grace = v,
             "p_acc_autologon" => f.p.acc_autologon = v == "1",
             _ => {}
         }
@@ -331,6 +336,11 @@ pub fn form_to_input(f: &RuleForm) -> Result<RuleInput, String> {
         }),
         "rdp_users" => json!({ "allowed": lines(&p.admins_allowed) }),
         "weak_permissions" => json!({ "except_paths": lines(&p.except_names) }),
+        "known_vulns" => json!({
+            "scope": p.vu_scope,
+            "grace_days": num("寬限天數", &p.vu_grace)?.unwrap_or(0),
+            "except_cves": lines(&p.except_names),
+        }),
         "account_flags" => json!({
             "no_password": p.acc_no_password,
             "guest_disabled": p.acc_guest,
@@ -427,6 +437,7 @@ pub fn params_to_form(kind: &str, v: &Value) -> ParamFields {
             "exposed_service" => joined(v, "except_processes"),
             "firewall_allow_all" => joined(v, "except_rules"),
             "weak_permissions" => joined(v, "except_paths"),
+            "known_vulns" => joined(v, "except_cves"),
             _ => joined(v, "except_accounts"),
         },
         sh_anonymous: b("anonymous"),
@@ -456,6 +467,12 @@ pub fn params_to_form(kind: &str, v: &Value) -> ParamFields {
         ssh_pw: b("no_password"),
         ssh_empty: b("no_empty_passwords"),
         acc_no_password: b("no_password") && kind == "account_flags",
+        vu_scope: if kind == "known_vulns" {
+            s("scope")
+        } else {
+            String::new()
+        },
+        vu_grace: s("grace_days"),
         acc_guest: b("guest_disabled"),
         acc_expires: b("password_expires"),
         acc_sudo: b("sudo_nopasswd"),
@@ -815,6 +832,8 @@ pub async fn new_form(
         // 禁止映像預設只看執行中的容器
         p: ParamFields {
             img_running_only: true,
+            vu_scope: "exploited".into(),
+            vu_grace: "14".into(),
             ..Default::default()
         },
         error: None,
@@ -1204,7 +1223,7 @@ mod tests {
     #[test]
     fn misconfig_forms_roundtrip() {
         type Case<'a> = (&'a str, Vec<(&'a str, &'a str)>, Value);
-        let cases: [Case; 9] = [
+        let cases: [Case; 10] = [
             (
                 "exposed_service",
                 vec![
@@ -1264,6 +1283,15 @@ mod tests {
                 "weak_permissions",
                 vec![("p_except_names", "C:\\Vendor\\*\n/usr/local/bin/x")],
                 json!({"except_paths": ["C:\\Vendor\\*", "/usr/local/bin/x"]}),
+            ),
+            (
+                "known_vulns",
+                vec![
+                    ("p_vu_scope", "critical"),
+                    ("p_vu_grace", "7"),
+                    ("p_except_names", "CVE-2026-1001"),
+                ],
+                json!({"scope": "critical", "grace_days": 7, "except_cves": ["CVE-2026-1001"]}),
             ),
             (
                 "account_flags",

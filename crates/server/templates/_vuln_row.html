@@ -1,0 +1,3 @@
+<td class="nw"><a href="/vulnerabilities/{{ r.cve }}">{{ r.cve }}</a></td>
+    <td>{{ r.title }}{% if r.exploited %} <span class="tag bad">已遭利用</span>{% endif %}{% if r.ransomware %} <span class="tag bad">勒索軟體</span>{% endif %}</td>
+    <td class="nw"><span class="tag {{ r.tone }}">{{ r.severity }}</span>{% if !r.cvss.is_empty() %} <span class="num muted">{{ r.cvss }}</span>{% endif %}</td>

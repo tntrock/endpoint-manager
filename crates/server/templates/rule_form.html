@@ -125,6 +125,17 @@
     <div class="row"><label class="field">例外路徑或名稱（每行一個，可用 <code>*</code>）
        <textarea name="p_except_names" rows="4" cols="50" placeholder="C:\Vendor\*">{{ p.except_names }}</textarea></label></div>
     <p class="muted">一般使用者可以改寫的系統檔案算違規。Windows：服務的執行檔與所在資料夾、以 SYSTEM 執行的排程工作的程式（Everyone、Authenticated Users、Users、Interactive 可寫入）。Linux：<code>/etc</code> 底下所有人可寫入的檔案、所有人讀得到的 <code>/etc/shadow</code>、系統執行檔目錄裡不屬於任何套件的 SUID／SGID 程式。例外可以寫路徑，也可以寫服務或排程工作的名稱。每天檢查一次，需要 Agent 0.15.0 以上。</p>
+  {% else if kind == "known_vulns" %}
+    <label class="field">檢查哪些漏洞<select name="p_vu_scope">
+       <option value="exploited" {% if p.vu_scope == "exploited" %}selected{% endif %}>已遭利用的</option>
+       <option value="critical" {% if p.vu_scope == "critical" %}selected{% endif %}>嚴重程度「重大」</option>
+       <option value="important" {% if p.vu_scope == "important" %}selected{% endif %}>嚴重程度「重要」以上</option>
+       <option value="moderate" {% if p.vu_scope == "moderate" %}selected{% endif %}>嚴重程度「中」以上</option>
+       <option value="low" {% if p.vu_scope == "low" %}selected{% endif %}>嚴重程度「低」以上</option></select></label>
+    <label class="field">修正發佈超過幾天沒裝就算違規（0–365）<input name="p_vu_grace" value="{{ p.vu_grace }}" inputmode="numeric" placeholder="14"></label>
+    <div class="row"><label class="field">例外 CVE（每行一個）
+       <textarea name="p_except_names" rows="4" cols="30" placeholder="CVE-2026-12345">{{ p.except_names }}</textarea></label></div>
+    <p class="muted">以 Windows 版號比對微軟公布的修正版號，每台裝置一筆違規。要先到「弱點 → 資料來源」取得漏洞資料。沒有資料、資料超過 7 天沒更新、或 Windows 版本已停止支援時，沒找到漏洞的裝置結果為「未知」。</p>
   {% else if kind == "account_flags" %}
     <p class="checks"><label><input type="checkbox" name="p_acc_no_password" value="1" {% if p.acc_no_password %}checked{% endif %}> 不允許沒有密碼的帳號（Windows 的「不需要密碼」、Linux 的空密碼）</label>
        <label><input type="checkbox" name="p_acc_guest" value="1" {% if p.acc_guest %}checked{% endif %}> Guest 帳號必須停用（Windows）</label>

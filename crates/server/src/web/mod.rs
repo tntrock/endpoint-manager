@@ -45,6 +45,7 @@ pub mod tokens;
 pub mod unmanaged;
 pub mod updates;
 pub mod vms;
+pub mod vulns;
 
 use askama::Template;
 use axum::Router;
@@ -52,7 +53,7 @@ use axum::extract::{RawQuery, Request};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 
 use crate::AppState;
 
@@ -145,6 +146,11 @@ const STATIC_FILES: &[(&str, &str, &str)] = &[
     (
         "/static/htmx.min.js",
         include_str!("../../static/htmx.min.js"),
+        "text/javascript; charset=utf-8",
+    ),
+    (
+        "/static/vuln-import.js",
+        include_str!("../../static/vuln-import.js"),
         "text/javascript; charset=utf-8",
     ),
     (
@@ -338,6 +344,14 @@ pub fn web_router(state: AppState) -> Router {
             get(rules::edit_form).post(rules::update),
         )
         .route("/compliance/rules/{id}/delete", post(rules::delete))
+        .route("/vulnerabilities", get(vulns::list))
+        .route(
+            "/vulnerabilities/sources",
+            get(vulns::sources).post(vulns::save_sources),
+        )
+        .route("/vulnerabilities/sources/fetch", post(vulns::fetch_now))
+        .route("/vulnerabilities/sources/import", put(vulns::import))
+        .route("/vulnerabilities/{cve}", get(vulns::detail))
         .route("/caches", get(caches::list))
         .route("/caches/tokens", post(caches::create_token))
         .route(

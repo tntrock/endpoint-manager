@@ -61,6 +61,10 @@ pub struct DeviceFacts {
     pub group_id: Option<i64>,
     pub os_build: Option<String>,
     pub os_ubr: Option<u32>,
+    /// 伺服器版 Windows
+    pub os_server: bool,
+    /// 漏洞資料（全部裝置共用；Linux 沒有）
+    pub vulns: Option<std::sync::Arc<crate::vulns::VulnSet>>,
     pub software: Option<Vec<SoftwareFact>>,
     pub kbs: Option<Vec<String>>,
     /// 有效（未到期）豁免的規則 id
@@ -593,6 +597,55 @@ pub fn permission_text(kind: &str, path: &str, name: Option<&str>, granted_to: &
 }
 
 /// 帳號設定（錯誤設定規格 §6.2）：只看適用這台作業系統的勾選項目
+/// 細節中最多列出的 CVE 數
+const MAX_CVES_LISTED: usize = 5;
+
+/// 已知漏洞：一台一筆，只寫數量與最重要的幾個。判斷不完整時（資料過舊、停止支援等）
+/// 沒有找到漏洞不等於沒有漏洞，結果是「未知」
+fn known_vulns(f: &DeviceFacts, p: &super::rules::KnownVulnsParams) -> Option<(Status, Value)> {
+    use crate::vulns::{State, VulnSet, device_version};
+    if f.os_build.is_none() {
+        return no_data();
+    }
+    let empty = VulnSet::default();
+    let set = f.vulns.as_deref().unwrap_or(&empty);
+    let version = device_version(f.os_server, f.os_build.as_deref(), f.os_ubr);
+    let a = set.assess(version);
+    let mut hits: Vec<_> = a
+        .open
+        .iter()
+        .filter(|x| {
+            let v = &set.vulns[x.vuln];
+            p.min_severity.map_or(v.exploited, |min| v.severity >= min)
+                && (f.today - v.released).whole_days() > i64::from(p.grace_days)
+                && !p.except_cves.contains(&v.cve)
+        })
+        .collect();
+    if hits.is_empty() {
+        let why = match a.state {
+            State::Known if set.is_stale(f.now) => "漏洞資料超過 7 天沒有更新",
+            State::Known => return None,
+            other => other.label(),
+        };
+        return Some((
+            Status::Unknown,
+            json!({"reason": "vulns_unknown", "why": why}),
+        ));
+    }
+    hits.sort_by_key(|x| std::cmp::Reverse(set.vulns[x.vuln].rank()));
+    let cves: Vec<&str> = hits
+        .iter()
+        .take(MAX_CVES_LISTED)
+        .map(|x| set.vulns[x.vuln].cve.as_str())
+        .collect();
+    let target = hits.iter().max_by_key(|x| x.ubr)?;
+    Some((
+        Status::Violating,
+        json!({"cves": cves, "total": hits.len(),
+               "build": f.os_build, "fixed_ubr": target.ubr, "fixed_kb": target.kb}),
+    ))
+}
+
 fn account_flags(f: &DeviceFacts, c: &AccountChecks, except: &[Glob]) -> Option<(Status, Value)> {
     let Some(a) = &f.accounts else {
         return no_data();
@@ -785,6 +838,7 @@ fn check_one(c: &Check, f: &DeviceFacts) -> Option<(Status, Value)> {
             checks,
             except_accounts,
         } => account_flags(f, checks, except_accounts),
+        Check::KnownVulns(p) => known_vulns(f, p),
         Check::WeakPermissions { except_paths } => {
             let Some(info) = &f.permissions else {
                 return no_data();
@@ -1388,6 +1442,7 @@ pub fn summarize(d: &Value) -> String {
         Some("exposure_error") => return format!("無法讀取：{}", s("error")),
         Some("account_error") => return format!("無法讀取帳號：{}", s("error")),
         Some("permission_error") => return format!("無法讀取權限：{}", s("error")),
+        Some("vulns_unknown") => return s("why"),
         Some("no_update_status") => {
             return "Agent 尚未回報更新狀態（需要 Agent 0.5.0 以上）".into();
         }
@@ -1519,6 +1574,26 @@ pub fn summarize(d: &Value) -> String {
             })
             .collect();
         return format!("權限過寬：{}", names.join("、"));
+    }
+    if d.get("cves").is_some() {
+        let total = d["total"].as_u64().unwrap_or_default();
+        let kb = s("fixed_kb");
+        return format!(
+            "{total} 個漏洞沒修：{}{}，更新到組建 {}.{}{}以上可修好",
+            list("cves"),
+            if total as usize > MAX_CVES_LISTED {
+                " 等"
+            } else {
+                ""
+            },
+            s("build"),
+            d["fixed_ubr"].as_u64().unwrap_or_default(),
+            if kb.is_empty() {
+                " ".into()
+            } else {
+                format!("（KB{kb}）")
+            },
+        );
     }
     if d.get("account_issues").is_some() {
         return format!("帳號設定：{}", list("account_issues"));
@@ -1697,6 +1772,8 @@ mod tests {
             group_id: Some(1),
             os_build: Some("22631".into()),
             os_ubr: Some(4000),
+            os_server: false,
+            vulns: None,
             software: Some(software),
             kbs: Some(vec!["KB5034439".into()]),
             exempt: vec![],
@@ -3104,6 +3181,72 @@ mod tests {
             no_password: Some(false),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn known_vulns_rule() {
+        use crate::vulns::{Product, Severity as Sev, VulnSet, tests as vt};
+        let mut f = facts(vec![]);
+        let day = |n: i64| f.today - time::Duration::days(n);
+        let mut set = VulnSet::new(
+            uuid::Uuid::nil(),
+            vec![
+                vt::vuln("CVE-2026-1001", Sev::Important, true, day(15)),
+                vt::vuln("CVE-2026-1002", Sev::Critical, false, day(14)),
+            ],
+            Some(f.now),
+        );
+        let p = Product {
+            server: false,
+            build: 22631,
+        };
+        set.add(p, vt::fix(0, 4001, None));
+        set.add(p, vt::fix(1, 4002, None));
+        let exploited = json!({"scope": "exploited", "grace_days": 14});
+        let unknown = |f: &DeviceFacts, want: &str| {
+            let (st, d) = one(f, "known_vulns", json!({"scope": "low"})).unwrap();
+            assert_eq!(st, Status::Unknown);
+            assert!(summarize(&d).contains(want), "{d}");
+        };
+        unknown(&f, "還沒有漏洞資料");
+        f.vulns = Some(std::sync::Arc::new(set));
+
+        let (st, d) = one(&f, "known_vulns", exploited.clone()).unwrap();
+        assert_eq!(st, Status::Violating);
+        assert_eq!(
+            summarize(&d),
+            "1 個漏洞沒修：CVE-2026-1001，更新到組建 22631.4001（KB5000001）以上可修好"
+        );
+        // 剛好 14 天還在寬限期內
+        assert!(
+            one(
+                &f,
+                "known_vulns",
+                json!({"scope": "critical", "grace_days": 14})
+            )
+            .is_none()
+        );
+        let (_, d) = one(&f, "known_vulns", json!({"scope": "important"})).unwrap();
+        assert_eq!(d["cves"], json!(["CVE-2026-1001", "CVE-2026-1002"]));
+        assert_eq!(d["fixed_ubr"], 4002);
+        let except = json!({"scope": "exploited", "except_cves": ["CVE-2026-1001"]});
+        assert!(one(&f, "known_vulns", except).is_none());
+
+        // 資料過舊：找到的漏洞照列，沒找到就是未知
+        f.now += time::Duration::days(8);
+        assert_eq!(
+            one(&f, "known_vulns", exploited).unwrap().0,
+            Status::Violating
+        );
+        f.os_ubr = Some(5000);
+        unknown(&f, "7 天");
+        f.os_ubr = None;
+        unknown(&f, "版號");
+        f.os_server = true;
+        f.os_ubr = Some(1);
+        unknown(&f, "沒有這個 Windows 版本");
+        f.os_build = None;
+        unknown(&f, "盤點");
     }
 
     #[test]

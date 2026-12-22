@@ -173,6 +173,22 @@ pub async fn build(st: &AppState, f: &Facts<'_>) -> Result<(Vec<Card>, Vec<Issue
         tab: Some("integrity"),
     }));
 
+    if !f.linux
+        && let Some((total, critical, exploited)) =
+            super::vulns::device_summary(&st.pool, f.id).await?
+    {
+        issues.push(Issue {
+            severity: if exploited > 0 { "high" } else { "medium" },
+            title: if exploited > 0 {
+                format!("{exploited} 個已遭利用的漏洞沒修")
+            } else {
+                "有漏洞沒修".into()
+            },
+            detail: format!("共 {total} 個 Windows 漏洞，其中重大 {critical} 個"),
+            tab: Some("vulns"),
+        });
+    }
+
     if f.linux {
         if f.containers {
             compliance(st, f, now, &mut cards, &mut issues).await?;

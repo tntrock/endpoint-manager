@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head"><div><h1>弱點</h1><div class="sub">以 Windows 版號比對微軟公布的修正，列出還沒修的漏洞。資料時間 {{ updated }}</div></div>
+  {% if nav.platform %}<div class="actions"><a class="btn" href="/vulnerabilities/sources">資料來源</a></div>{% endif %}</div>
+{% if !notice.is_empty() %}<div class="notice" role="status">{{ notice }}{% if nav.platform %} <a href="/vulnerabilities/sources">到「資料來源」更新</a>{% endif %}</div>{% endif %}
+<div class="cards">
+  <div class="card stat {% if affected_exploited > 0 %}bad{% endif %}"><div class="kpi-label">有已遭利用的漏洞</div><div class="stat-value">{{ affected_exploited }} 台</div></div>
+  <div class="card stat {% if affected > 0 %}warn{% endif %}"><div class="kpi-label">有漏洞沒修</div><div class="stat-value">{{ affected }} 台</div><div class="stat-sub">共 {{ total }} 台 Windows</div></div>
+  {% for u in unknown %}<div class="card stat off"><div class="kpi-label">判斷不完整</div><div class="stat-value">{{ u.1 }} 台</div><div class="stat-sub">{{ u.0 }}</div></div>{% endfor %}
+</div>
+<form class="filters" method="get" action="/vulnerabilities">
+  <input name="q" value="{{ q }}" placeholder="CVE 編號或標題" aria-label="CVE 編號或標題">
+  <select name="severity" aria-label="嚴重程度">{% for o in severities %}<option value="{{ o.value }}" {% if o.selected %}selected{% endif %}>{{ o.label }}</option>{% endfor %}</select>
+  <select name="group" aria-label="群組">{% for o in groups %}<option value="{{ o.value }}" {% if o.selected %}selected{% endif %}>{{ o.label }}</option>{% endfor %}</select>
+  <label><input type="checkbox" name="exploited" value="true" {% if exploited %}checked{% endif %}> 只看已遭利用</label>
+  <button class="btn primary">篩選</button>
+</form>
+{% if rows.is_empty() %}<p class="muted">沒有符合的漏洞。</p>{% else %}
+<table id="vulns">
+  <tr><th>CVE</th><th>標題</th><th>嚴重程度</th><th>CISA 期限</th><th>修正發佈</th><th class="num">裝置數</th></tr>
+  {% for r in rows %}<tr>
+    {% include "_vuln_row.html" %}
+    <td class="nw num">{{ r.due }}</td>
+    <td class="nw num">{{ r.released }}</td>
+    <td class="num">{{ r.devices }}</td>
+  </tr>{% endfor %}
+</table>
+{% if truncated %}<p class="muted">結果過多，只顯示最重要的 500 個，請縮小篩選範圍。</p>{% endif %}
+{% endif %}
+<p class="muted">只列 Windows 系統本身的漏洞，不含應用程式與 Linux。資料涵蓋最近 24 個月。裝好更新但還沒重新開機的裝置仍算有漏洞。Agent 沒有回報 CPU 架構，一律以 x64 判斷，ARM 裝置可能有少量差異。</p>
+{% endblock %}
